@@ -81,7 +81,9 @@ service cloud.firestore {
     // Anyone can add a product; only the person who added it can change or delete it, except filling in a scanned product that had no calories.
     function validProduct(d, code) {
       return d.code == code && code.matches('^[0-9]{6,14}$')
-        && d.keys().hasOnly(['code', 'name', 'brand', 'nameLower', 'serving', 'servingG', 'nut', 'levels', 'grade', 'nova', 'additives', 'allergens', 'traces', 'ingredients', 'image', 'thumb', 'src', 'by', 'at'])
+        && d.keys().hasOnly(['code', 'name', 'brand', 'nameLower', 'serving', 'servingG', 'nut', 'levels', 'grade', 'nova', 'additives', 'adds', 'cat', 'allergens', 'traces', 'ingredients', 'image', 'thumb', 'src', 'by', 'at'])
+        && (!('adds' in d) || (d.adds is list && d.adds.size() <= 40))
+        && (!('cat' in d) || (d.cat is string && d.cat.size() <= 200))
         && d.name is string && d.name.size() >= 1 && d.name.size() <= 80
         && d.brand is string && d.brand.size() <= 60
         && d.nameLower is string && d.nameLower.size() <= 140
@@ -155,6 +157,45 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['from', 'at', 'iv', 'ct'])
         && request.resource.data.ct is string && request.resource.data.ct.size() <= 8000;
       allow delete: if signedIn() && resource.data.from == request.auth.uid;
+    }
+
+    // Contour group challenges. Anyone signed in can open one by its unguessable id (shared as an invite link).
+    // Participants post only a display name and a score; kudos are one doc per giver and receiver.
+    function validChal(d) {
+      return d.keys().hasOnly(['owner', 'ownerName', 'title', 'metric', 'goal', 'start', 'end', 'at', 'coach'])
+        && d.owner == request.auth.uid
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 60
+        && d.ownerName is string && d.ownerName.size() <= 30
+        && d.metric in ['workouts', 'logdays', 'water', 'protein', 'active', 'habits']
+        && d.goal is number && d.goal >= 0 && d.goal <= 100000
+        && d.start is string && d.start.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.end is string && d.end.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.at is number && d.coach is bool;
+    }
+    function chalPath(db, cid) { return /databases/$(db)/documents/apps/contour/challenges/$(cid); }
+    function inChal(db, cid) { return signedIn() && exists(/databases/$(db)/documents/apps/contour/challenges/$(cid)/p/$(request.auth.uid)); }
+    match /apps/contour/challenges/{cid} {
+      allow get: if signedIn();
+      allow create: if signedIn() && cid.matches('^[A-Za-z0-9]{20}$') && validChal(request.resource.data);
+      allow update: if signedIn() && resource.data.owner == request.auth.uid && validChal(request.resource.data);
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+      match /p/{uid} {
+        allow read: if inChal(database, cid);
+        allow create, update: if isMe(uid) && exists(chalPath(database, cid))
+          && request.resource.data.keys().hasOnly(['name', 'score', 'at'])
+          && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 24
+          && request.resource.data.score is number && request.resource.data.score >= 0 && request.resource.data.score <= 100000
+          && request.resource.data.at is number;
+        allow delete: if isMe(uid);
+      }
+      match /k/{kid} {
+        allow read: if inChal(database, cid);
+        allow create: if inChal(database, cid)
+          && request.resource.data.keys().hasOnly(['from', 'to', 'at'])
+          && request.resource.data.from == request.auth.uid && request.resource.data.to is string
+          && kid == request.auth.uid + '_' + request.resource.data.to;
+        allow delete: if signedIn() && resource.data.from == request.auth.uid;
+      }
     }
 
     // Split Log: a group is shared by its members. Joining needs the secret carried in the invite,
