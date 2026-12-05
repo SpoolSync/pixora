@@ -72,7 +72,7 @@ var isOwner=function(){return !!S.g&&S.g.owner===S.uid;};
 /* ---------- header ---------- */
 function header(){
   var home=!S.gid;
-  $("#backWrap").innerHTML=home?"":'<button class="back" data-a="home">‹ All exchanges</button>';
+  $("#backWrap").innerHTML=home?"":'<button class="back" data-a="home">‹ My exchanges</button>';
   $("#title").textContent=home?"Secret Santa":(cfg().title||"Secret Santa");
   var f=[];
   if(!home&&S.g){var dl=daysLeft();
@@ -83,7 +83,7 @@ function header(){
   if(home)f.push("Draw names, share wishlists, keep it secret");
   $("#facts").innerHTML=f.map(function(x){return "<span>"+esc(x)+"</span>";}).join("");
   var tabs=[];
-  if(!home&&S.members[S.uid]){tabs=[["giftee","My giftee"],["wish","My wishlist"],["group","Group"]];if(isOwner())tabs.push(["setup","Setup"]);}
+  if(!home&&S.members[S.uid]){tabs=[["giftee","Giftee"],["wish","Wishlist"],["group","Group"]];if(isOwner())tabs.push(["setup","Setup"]);}
   $("#tabs").innerHTML=tabs.map(function(t){return '<button role="tab" data-tab="'+t[0]+'" aria-selected="'+(S.tab===t[0])+'">'+t[1]+"</button>";}).join("");
 }
 
@@ -114,12 +114,15 @@ function vGiftee(){
       (w.avoid?"<p><b>Please avoid:</b> "+esc(w.avoid)+"</p>":"")+(ships()&&w.address?"<p><b>Ship to:</b><br>"+esc(w.address).replace(/\n/g,"<br>")+"</p>":"");}
   var by=cfg().mode==="ship"&&cfg().shipBy?cfg().shipBy:cfg().date;
   var ready=!!(S.members[S.uid]&&S.members[S.uid].ready);
-  return '<div class="tag"><div class="k">You\'re the Secret Santa for</div><h2>'+esc(nameOf(g))+"</h2><div>"+esc([money()&&"Spend about "+money(),by&&"by "+fmtDay(by)].filter(Boolean).join(" · "))+"</div></div>"+
+  return '<div class="drawn">'+confetti()+'<div class="k">My drawn name</div><div class="box"><div class="nm">'+esc(nameOf(g))+'</div></div><div class="sub">'+esc([money()&&"Spend about "+money(),by&&"by "+fmtDay(by)].filter(Boolean).join(" · "))+"</div></div>"+
     (cfg().theme?'<div class="card"><b>Theme:</b> '+esc(cfg().theme)+"</div>":"")+
     '<div class="card"><h2>'+esc(nameOf(g))+"'s wishlist</h2>"+wl+
     '<label class="chk"><input type="checkbox" id="ready"'+(ready?" checked":"")+"> I've got the gift</label><p class=\"small mut\">The group only sees that you're ready, never what you bought or for whom.</p></div>"+
     '<p class="small mut">Keep this screen to yourself. Nobody else, not even the organizer, can see who you drew.</p>';
 }
+function confetti(){var c=["#e2b13c","#cf4a3f","#4f7fd6","#1f8a4c","#e48173"],o="",i;
+  for(i=0;i<26;i++){var x=(i*37)%97,y=i%2?(i*7)%12:88+(i*5)%10;o+='<rect x="'+x+'%" y="'+y+'%" width="7" height="11" rx="1.5" fill="'+c[i%5]+'" style="animation-delay:'+(i%8)*60+'ms;transform-box:fill-box;transform-origin:center"/>';}
+  return '<svg class="confetti" aria-hidden="true">'+o+"</svg>";}
 function vWish(){
   var w=S.wishDraft,st=cfg().status||"open";
   return '<div class="card"><h2>My wishlist</h2><p class="mut">Only the person who draws your name can read this.'+(st==="open"?" It unlocks for them after the draw.":S.wk?" Your Santa can see it now.":"")+"</p>"+
