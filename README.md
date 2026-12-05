@@ -48,3 +48,10 @@ email in `firestore.rules` (`isPixoraAdmin`) can read them. Each app counts thro
 `firestore.rules` here is the complete, live rule set for the whole Pixora project. Edit this
 file, then paste the whole file into Firebase console > Firestore > Rules and Publish. Never
 paste only one app's section: that replaces every other app's rules.
+
+## Secret Santa
+https://spoolsync.github.io/pixora/santa/ draws names for a friends' gift exchange. Sign-in, passcode and the
+private copy come from `pixora-kit.js` (app id `santa`). An exchange lives at `apps/santa/groups/<gid>`; joining
+needs the secret in the invite link. The organizer's phone seals each match to the giver's public key, and each
+pair gets a fresh key that the giftee's phone uses to encrypt their wishlist, so only the person who drew you can
+read your list. Rules: the `apps/santa/groups` block in `firestore.rules`.

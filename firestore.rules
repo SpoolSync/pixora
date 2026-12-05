@@ -346,6 +346,64 @@ service cloud.firestore {
       }
     }
 
+    // Secret Santa: an exchange is shared by its members. Joining needs the secret carried in the invite link.
+    // The organizer's phone seals each match to the giver's public key; wishlists are encrypted with a key only
+    // that giver and the giftee hold. Members can read the scrambled docs; nobody else (not Pixora) can open them.
+    function santaG(db, gid) { return /databases/$(db)/documents/apps/santa/groups/$(gid); }
+    function santaMember(db, gid) {
+      return signedIn() && exists(/databases/$(db)/documents/apps/santa/groups/$(gid)/members/$(request.auth.uid));
+    }
+    function santaOwner(db, gid) { return signedIn() && get(santaG(db, gid)).data.owner == request.auth.uid; }
+    match /apps/santa/groups/{gid} {
+      allow get: if santaMember(database, gid) || (signedIn() && resource.data.owner == request.auth.uid);
+      allow create: if signedIn() && gid.matches('^[A-Za-z0-9]{20}$')
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.jh is string && request.resource.data.jh.size() == 64;
+      allow update: if signedIn() && resource.data.owner == request.auth.uid
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.jh == resource.data.jh;
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+
+      match /members/{uid} {
+        allow get: if isMe(uid) || santaMember(database, gid);
+        allow list: if santaMember(database, gid);
+        allow create: if isMe(uid)
+          && request.resource.data.keys().hasOnly(['name', 'pub', 'ready', 't', 'at'])
+          && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 40
+          && request.resource.data.pub is string && request.resource.data.pub.size() <= 1200
+          && request.resource.data.ready == false
+          && request.resource.data.t is string
+          && hashing.sha256(request.resource.data.t).toHexString().lower() == get(santaG(database, gid)).data.jh;
+        allow update: if isMe(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'ready', 'at'])
+          && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 40
+          && request.resource.data.ready is bool;
+        allow delete: if isMe(uid) || santaOwner(database, gid);
+      }
+      match /pairs/{uid} {
+        allow read: if santaMember(database, gid);
+        allow write: if santaOwner(database, gid);
+      }
+      match /wishkeys/{uid} {
+        allow read: if santaMember(database, gid);
+        allow write: if santaOwner(database, gid);
+      }
+      match /wishlists/{uid} {
+        allow read: if santaMember(database, gid);
+        allow create, update: if isMe(uid) && santaMember(database, gid)
+          && request.resource.data.keys().hasOnly(['drawId', 'iv', 'c', 'ts'])
+          && request.resource.data.c is string && request.resource.data.c.size() <= 20000;
+        allow delete: if isMe(uid) || santaOwner(database, gid);
+      }
+      match /reveal/{uid} {
+        allow read: if santaMember(database, gid);
+        allow create, update: if isMe(uid) && santaMember(database, gid)
+          && get(santaG(database, gid)).data.status == 'revealed'
+          && request.resource.data.keys().hasOnly(['to']) && request.resource.data.to is string;
+        allow delete: if isMe(uid) || santaOwner(database, gid);
+      }
+    }
+
     // Every other Pixora app, including the Pixora Today dashboard: each person's data is private to them.
     match /apps/{app}/users/{uid}/{document=**} {
       allow read, write: if isMe(uid);
