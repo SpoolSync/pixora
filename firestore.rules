@@ -375,8 +375,9 @@ service cloud.firestore {
           && request.resource.data.t is string
           && hashing.sha256(request.resource.data.t).toHexString().lower() == get(santaG(database, gid)).data.jh;
         allow update: if isMe(uid)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'ready', 'at'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'ready', 'at', 'pub'])
           && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 40
+          && request.resource.data.pub is string && request.resource.data.pub.size() <= 1200
           && request.resource.data.ready is bool;
         allow delete: if isMe(uid) || santaOwner(database, gid);
       }

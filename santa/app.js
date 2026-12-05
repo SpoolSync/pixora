@@ -1,6 +1,7 @@
 /* Pixora Secret Santa.
-   - Sign-in and the private copy (your key pair, your wishlist, your exchanges) come from pixora-kit.js:
-     encrypted on the phone with your Pixora passcode, so nobody else can read them.
+   - Sign-in is just email + a 4-digit PIN: the first time makes the Pixora account, after that it signs in.
+     The private copy (your key pair, your wishlist, your exchanges) is encrypted on the phone with a key made
+     from that PIN and kept at apps/santa/users/<uid>.
    - An exchange lives at apps/santa/groups/<gid>. Joining needs the secret in the invite link.
    - The organizer's phone draws names and seals each match to the giver's public key. Each pair gets a fresh
      key; the giftee's phone encrypts their wishlist with it. So only the person who drew you can read your
@@ -10,7 +11,7 @@
 var $=function(s){return document.querySelector(s);};
 var esc=function(v){return String(v==null?"":v).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});};
 var S={st:null,uid:null,db:null,gid:null,g:null,members:{},pairDoc:null,pair:null,wkDoc:null,wk:null,giftWish:null,reveal:{},tab:"giftee",cfgDraft:null,cfgDirty:false,wishDraft:null,loaded:false,err:"",subs:[],giftSub:null,giftFor:""};
-function T(f){try{PixoraKit.track(f);}catch(e){}}
+function T(f){try{if(window.PixoraUsage)PixoraUsage.track(f);}catch(e){}}
 
 /* ---------- crypto ---------- */
 var te=new TextEncoder(),td=new TextDecoder();
@@ -25,6 +26,10 @@ async function genKeys(){var kp=await crypto.subtle.generateKey({name:"RSA-OAEP"
 function impPub(j){return crypto.subtle.importKey("jwk",JSON.parse(j),RSA,false,["encrypt"]);}
 var privKey=null;
 async function myPriv(){if(!privKey)privKey=await crypto.subtle.importKey("jwk",JSON.parse(S.st.priv),RSA,false,["decrypt"]);return privKey;}
+async function aesEnc(key,obj){var iv=crypto.getRandomValues(new Uint8Array(12));return {iv:b64(iv),c:b64(await crypto.subtle.encrypt({name:"AES-GCM",iv:iv},key,te.encode(JSON.stringify(obj))))};}
+async function aesDec(key,o){return JSON.parse(td.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:ub(o.iv)},key,ub(o.c))));}
+async function pinKey(pin,salt){var base=await crypto.subtle.importKey("raw",te.encode(pin),"PBKDF2",false,["deriveKey"]);
+  return crypto.subtle.deriveKey({name:"PBKDF2",salt:ub(salt),iterations:300000,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);}
 async function symEnc(k,obj){var key=await crypto.subtle.importKey("raw",ub(k),"AES-GCM",false,["encrypt"]),iv=crypto.getRandomValues(new Uint8Array(12));
   return {iv:b64(iv),c:b64(await crypto.subtle.encrypt({name:"AES-GCM",iv:iv},key,te.encode(JSON.stringify(obj))))};}
 async function symDec(k,o){var key=await crypto.subtle.importKey("raw",ub(k),"AES-GCM",false,["decrypt"]);
@@ -42,7 +47,13 @@ function clean(s){
     groups:(Array.isArray(s.groups)?s.groups:[]).filter(function(g){return g&&/^[A-Za-z0-9]{20}$/.test(g.id);}).map(function(g){return {id:g.id,k:str(g.k,40),title:str(g.title,60)};}).slice(0,30),
     ts:+s.ts||0};
 }
-function save(){PixoraKit.save(S.st);}
+var saveT=null,saving=false,saveAgain=false;
+function save(){S.st.ts=Date.now();clearTimeout(saveT);saveT=setTimeout(push,500);}
+async function push(){
+  if(!S.key||!S.uid)return;if(saving){saveAgain=true;return;}saving=true;
+  try{var box=await aesEnc(S.key,S.st);await S.db.doc("apps/santa/users/"+S.uid).set({v:1,salt:S.salt,iv:box.iv,c:box.c,ts:S.st.ts});}catch(e){}
+  saving=false;if(saveAgain){saveAgain=false;push();}
+}
 
 /* ---------- helpers ---------- */
 function cfg(){return S.g||{};}
@@ -86,7 +97,7 @@ function vHome(){
   '<button class="btn red" data-a="create">Create</button><div class="note" id="hnote"></div></div>'+
   '<div class="card"><h2>Got an invite?</h2><label for="il">Paste the invite link</label><input id="il" autocapitalize="off" placeholder="https://spoolsync.github.io/pixora/santa/#j=…"><button class="btn ghost" data-a="paste">Open invite</button><div class="note" id="inote"></div></div>'+foot();
 }
-function foot(){return '<p class="foot">Signed in as '+esc(PixoraKit.email||"")+' · <button data-a="signout">Sign out</button> · <a href="../" style="color:inherit">Pixora apps</a></p>';}
+function foot(){return '<p class="foot">Signed in as '+esc(S.email||"")+' · <button data-a="signout">Sign out</button> · <a href="../" style="color:inherit">Pixora apps</a></p>';}
 function vJoin(){
   return '<div class="card"><h2>Join '+esc(cfg().title||"this Secret Santa")+'</h2><p class="mut">Pick the name your friends know you by. Only the person who draws you will ever see your wishlist.</p>'+
   '<label for="jn">Your name</label><input id="jn" maxlength="40" autocomplete="nickname"><button class="btn" data-a="join">Join</button><div class="note" id="jnote"></div></div>';
@@ -337,7 +348,7 @@ document.addEventListener("click",async function(e){
     case "leave":if(!armed(b,"Tap again to leave"))return;return leave();
     case "copy":try{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied.");}catch(x){flash("gnote","Press and hold the link to copy it.");}return;
     case "share":try{if(navigator.share)await navigator.share({title:cfg().title||"Secret Santa",text:"Join our Secret Santa:",url:inviteLink()});else{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied. Paste it in your group chat.");}}catch(x){}return;
-    case "signout":closeGroup();return PixoraKit.signOut();
+    case "signout":closeGroup();return signOut();
   }
 });
 document.addEventListener("input",function(e){
@@ -347,23 +358,97 @@ document.addEventListener("input",function(e){
 });
 document.addEventListener("focusout",function(){setTimeout(function(){if(!$("#view").contains(document.activeElement))render();},0);});
 
+/* ---------- sign-in: email + 4-digit PIN ---------- */
+function idb(mode,fn){return new Promise(function(res,rej){var r=indexedDB.open("pixora-santa",1);r.onupgradeneeded=function(){r.result.createObjectStore("kv");};
+  r.onerror=function(){rej(r.error);};r.onsuccess=function(){var tx=r.result.transaction("kv",mode),q=fn(tx.objectStore("kv"));tx.oncomplete=function(){res(q?q.result:undefined);};tx.onerror=function(){rej(tx.error);};};});}
+function kvGet(k){return idb("readonly",function(st){return st.get(k);}).catch(function(){return null;});}
+function kvPut(k,v){return idb("readwrite",function(st){return st.put(v,k);}).catch(function(){});}
+function kvDel(k){return idb("readwrite",function(st){return st.delete(k);}).catch(function(){});}
+function authPw(email,pin){return "pxsanta1:"+pin+":"+email.trim().toLowerCase();}
+var AUTHMSG={"auth/invalid-email":"That email doesn't look right.","auth/too-many-requests":"Too many tries. Wait a few minutes and try again.","auth/network-request-failed":"No connection. Check your internet and try again."};
+function gate(html){$("#app").hidden=true;var g=$("#gate");g.hidden=false;g.innerHTML='<div class="card"><h2>Secret Santa</h2>'+html+"</div>";var f=g.querySelector("input");if(f)try{f.focus();}catch(e){}}
+function gateSignIn(email,msg,withPw){
+  gate('<p class="mut">Type your email and pick a 4-digit PIN. Use the same email and PIN next time, on any phone.</p>'+
+    '<label for="ge">Email</label><input id="ge" type="email" autocomplete="username" autocapitalize="off" inputmode="email" value="'+esc(email||"")+'">'+
+    '<label for="gp">4-digit PIN</label><input id="gp" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="current-password">'+
+    (withPw?'<label for="gw">Your Pixora password</label><input id="gw" type="password" autocomplete="current-password"><p class="small mut">Only needed once on this phone.</p>':"")+
+    '<button class="btn red" id="gGo">Continue</button><p class="note" id="gErr" style="color:var(--bad)">'+esc(msg||"")+"</p>");
+  $("#gGo").onclick=signIn;$("#gate").onkeydown=function(e){if(e.key==="Enter")signIn();};
+}
+function gateUnlock(msg,fresh){
+  gate('<p class="mut">Signed in as '+esc(S.email)+'. Type your 4-digit PIN to open it on this phone.</p>'+
+    '<label for="gp">4-digit PIN</label><input id="gp" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="current-password">'+
+    '<button class="btn red" id="gGo">Open</button><p class="note" id="gErr" style="color:var(--bad)">'+esc(msg||"")+"</p>"+
+    (fresh?'<button class="btn ghost" id="gFresh">Start fresh with this PIN</button><p class="small mut">Your wishlist resets and you\'ll need to open your invite links again. If names were already drawn, ask the organizer to redo the draw.</p>':"")+
+    '<button class="btn ghost" id="gOut">Use a different email</button>');
+  $("#gGo").onclick=function(){unlock($("#gp").value);};$("#gate").onkeydown=function(e){if(e.key==="Enter")unlock($("#gp").value);};
+  $("#gOut").onclick=signOut;if(fresh)$("#gFresh").onclick=function(){unlock($("#gp").value,true);};
+}
+var busy=false;
+async function signIn(){
+  if(busy)return;var em=$("#ge").value.trim(),pin=$("#gp").value,pw=$("#gw")&&$("#gw").value,err=$("#gErr");
+  if(!/^\S+@\S+\.\S+$/.test(em)){err.textContent="Type your email.";return;}
+  if(!/^\d{4}$/.test(pin)){err.textContent="The PIN is exactly 4 digits.";return;}
+  busy=true;$("#gGo").disabled=true;err.style.color="var(--muted)";err.textContent="Opening…";
+  var auth=firebase.auth();
+  try{
+    if(pw)await auth.signInWithEmailAndPassword(em,pw);
+    else{try{await auth.signInWithEmailAndPassword(em,authPw(em,pin));}
+      catch(e){
+        if(e&&e.code&&/too-many|network|invalid-email/.test(e.code))throw e;
+        try{await auth.createUserWithEmailAndPassword(em,authPw(em,pin));T("account_create");}
+        catch(e2){if(e2&&e2.code==="auth/email-already-in-use"){busy=false;return gateSignIn(em,"Wrong PIN. If this email already has a Pixora account from another app, type its password once below.",true);}throw e2;}}}
+    S.email=em;S.uid=auth.currentUser.uid;busy=false;return unlock(pin);
+  }catch(x){busy=false;$("#gGo").disabled=false;err.style.color="var(--bad)";
+    err.textContent=AUTHMSG[x&&x.code]||(x&&/credential|password|user-not-found/.test(x.code||"")?"That email and password don't match.":"Something went wrong. Try again.");}
+}
+async function unlock(pin,fresh){
+  if(!/^\d{4}$/.test(pin||""))return gateUnlock("The PIN is exactly 4 digits.");
+  var err=$("#gErr");if(err){err.style.color="var(--muted)";err.textContent="Opening…";}
+  try{
+    var ref=S.db.doc("apps/santa/users/"+S.uid),snap=await ref.get(),st=null,key,salt;
+    if(snap.exists&&!fresh){var d=snap.data();salt=d.salt;key=await pinKey(pin,salt);
+      try{st=clean(await aesDec(key,d));}catch(e){return gateUnlock("That PIN doesn't match the one you picked the first time.",true);}}
+    else{salt=b64(crypto.getRandomValues(new Uint8Array(16)));key=await pinKey(pin,salt);st=clean({});}
+    S.key=key;S.salt=salt;await kvPut("key:"+S.uid,{key:key,salt:salt});
+    await start(st,!snap.exists||fresh);
+  }catch(e){gateUnlock("No connection. Check your internet and try again.");}
+}
+async function signOut(){if(S.uid)await kvDel("key:"+S.uid);S.key=null;S.st=null;S.uid=null;try{await firebase.auth().signOut();}catch(e){}gateSignIn(S.email||"");}
+
 /* ---------- start ---------- */
-async function onOpen(state){
+async function start(state,isNew){
   S.st=state;
-  if(PixoraKit.local){$("#app").hidden=false;$("#view").innerHTML='<div class="card"><h2>Secret Santa needs a Pixora account</h2><p class="mut">Your friends need to reach your wishlist, so this app can\'t work on one phone only.</p><button class="btn" id="acct">Sign in or create an account</button></div>';
-    $("#acct").onclick=function(){PixoraKit.joinAccount();};return;}
-  S.uid=PixoraKit.uid;S.db=PixoraKit.db;
-  if(!S.st.priv||!S.st.pub){var k=await genKeys();S.st.priv=k.priv;S.st.pub=k.pub;save();}
+  if(!S.st.priv||!S.st.pub){var k=await genKeys();S.st.priv=k.priv;S.st.pub=k.pub;isNew=true;}
+  if(isNew){save();await push();}
   privKey=null;S.wishDraft=JSON.parse(JSON.stringify(S.st.wish));
-  $("#app").hidden=false;
+  $("#gate").hidden=true;$("#gate").innerHTML="";$("#app").hidden=false;T("open_app");
+  S.db.doc("apps/santa/users/"+S.uid).onSnapshot(async function(sn){
+    if(!sn.exists||sn.metadata.hasPendingWrites)return;var d=sn.data();if((d.ts||0)<=(S.st.ts||0)||d.salt!==S.salt)return;
+    try{var ns=clean(await aesDec(S.key,d));if(ns.priv!==S.st.priv)privKey=null;S.st=ns;if(!$("#view").contains(document.activeElement))render();}catch(e){}
+  },function(){});
   var inv=parseInvite(location.hash);
   if(inv){history.replaceState(null,"",location.pathname);return openGroup(inv.gid,inv.k);}
   render(true);
 }
-PixoraKit.boot({app:"santa",title:"Secret Santa",version:"1.0.0",
-  blurb:"Draw names with friends. Only the person who draws you sees your wishlist.",
-  clean:clean,onOpen:onOpen,
-  onRemote:function(s){var keepPriv=S.st&&S.st.priv;S.st=s;if(keepPriv!==s.priv)privKey=null;if(!S.gid||!$("#view").contains(document.activeElement))render();},
-  onGate:function(shown){$("#app").hidden=shown;}});
-addEventListener("hashchange",function(){var inv=parseInvite(location.hash);if(inv&&S.uid){history.replaceState(null,"",location.pathname);S.wishDraft=JSON.parse(JSON.stringify(S.st.wish));openGroup(inv.gid,inv.k);}});
+function boot(){
+  if(!window.isSecureContext||!window.crypto||!crypto.subtle){gate("<p>Open this from its https address in a current browser.</p>");return;}
+  firebase.initializeApp(window.PIXORA_CLOUD);S.db=firebase.firestore();
+  if(window.PIXORA_EMULATOR){S.db.useEmulator("127.0.0.1",PIXORA_EMULATOR.db);firebase.auth().useEmulator("http://127.0.0.1:"+PIXORA_EMULATOR.auth,{disableWarnings:true});}
+  if(window.PixoraUsage)PixoraUsage.init("santa","1.1.0",function(){return S.uid?S.db:null;});
+  var first=true;
+  firebase.auth().onAuthStateChanged(async function(u){
+    if(!first)return;first=false;
+    if(!u)return gateSignIn("");
+    S.uid=u.uid;S.email=u.email;
+    var saved=await kvGet("key:"+u.uid);
+    if(saved&&saved.key){S.key=saved.key;S.salt=saved.salt;
+      try{var sn=await S.db.doc("apps/santa/users/"+u.uid).get();
+        if(sn.exists&&sn.data().salt===saved.salt){return start(clean(await aesDec(saved.key,sn.data())),false);}}catch(e){}}
+    gateUnlock();
+  });
+  if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(function(){});
+}
+boot();
+addEventListener("hashchange",function(){var inv=parseInvite(location.hash);if(inv&&S.st){history.replaceState(null,"",location.pathname);S.wishDraft=JSON.parse(JSON.stringify(S.st.wish));openGroup(inv.gid,inv.k);}});
 })();

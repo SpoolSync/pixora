@@ -1,6 +1,6 @@
 /* Secret Santa: keeps the app's own files on the phone so it opens offline. No user data passes through here. */
-var CACHE="pixorasanta-v1";
-var SHELL=["./","index.html","app.js","manifest.webmanifest","../pixora-kit.js","../pixora-pin.js","../cloud.js","../pixora-usage.js","../firebase-app-compat.js","../firebase-auth-compat.js","../firebase-firestore-compat.js","../icon-180.png","../icon-192.png","../icon-512.png"];
+var CACHE="pixorasanta-v2";
+var SHELL=["./","index.html","app.js","manifest.webmanifest","../cloud.js","../pixora-usage.js","../firebase-app-compat.js","../firebase-auth-compat.js","../firebase-firestore-compat.js","../icon-180.png","../icon-192.png","../icon-512.png"];
 self.addEventListener("install",function(e){e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));});
 self.addEventListener("activate",function(e){e.waitUntil(caches.keys().then(function(ks){return Promise.all(ks.filter(function(k){return k.indexOf("pixorasanta-")===0&&k!==CACHE;}).map(function(k){return caches.delete(k);}));}).then(function(){return self.clients.claim();}));});
 self.addEventListener("fetch",function(e){
