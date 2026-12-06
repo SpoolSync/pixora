@@ -50,9 +50,9 @@ file, then paste the whole file into Firebase console > Firestore > Rules and Pu
 paste only one app's section: that replaces every other app's rules.
 
 ## Secret Santa
-https://spoolsync.github.io/pixora/santa/ draws names for a friends' gift exchange. Sign-in is only email + a 4-digit PIN
-(the Firebase password is derived from both; first use creates the account). The private copy is encrypted with a
-key from the PIN at `apps/santa/users/<uid>`. An exchange lives at `apps/santa/groups/<gid>`; joining
-needs the secret in the invite link. The organizer's phone seals each match to the giver's public key, and each
-pair gets a fresh key that the giftee's phone uses to encrypt their wishlist, so only the person who drew you can
-read your list. Rules: the `apps/santa/groups` block in `firestore.rules`.
+https://spoolsync.github.io/pixora/santa/ is an organizer-led name draw. The organizer adds everyone's names
+(`slots`), exclusions and details, then taps Draw: their phone writes `matches/<giverSlot>` and `santas/<giftSlot>`.
+Friends open the invite link, tap their name (needs the secret in the link), sign in with email + a 4-digit PIN,
+and draw. `firestore.rules` (`apps/santa/groups`) lets each person read only their own match, their own wishlist
+and the wishlist of the person they drew; all matches open up only after the organizer's reveal. The small private
+copy (which exchanges you're in) is encrypted with a key from the PIN at `apps/santa/users/<uid>`.
