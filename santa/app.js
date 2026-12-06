@@ -1,299 +1,286 @@
-/* Pixora Secret Santa — organizer-led, like a classic name draw.
-   - The organizer types everyone's names (slots), sets exclusions and taps Draw. Their phone works out the
-     matches and writes matches/<giverSlot> and santas/<giftSlot>; the app never shows them back.
-   - A friend opens the invite link, taps their name, signs in with email + 4-digit PIN, then taps Draw a name.
-   - Who can read what is enforced by firestore.rules (apps/santa/groups): your match only by you, your
-     wishlist only by you and the person who drew you, everything visible after the organizer's reveal.
-   - The small private copy (which exchanges you're in) is encrypted with a key made from the PIN. */
+/* Pixora Secret Santa.
+   - Sign-in is just email + a 4-digit PIN: the first time makes the Pixora account, after that it signs in.
+     The private copy (your key pair, your wishlist, your exchanges) is encrypted on the phone with a key made
+     from that PIN and kept at apps/santa/users/<uid>.
+   - An exchange lives at apps/santa/groups/<gid>. Joining needs the secret in the invite link.
+   - The organizer's phone draws names and seals each match to the giver's public key. Each pair gets a fresh
+     key; the giftee's phone encrypts their wishlist with it. So only the person who drew you can read your
+     list. The organizer, Pixora and the server see only scrambled bytes. */
 (function(){
 "use strict";
 var $=function(s){return document.querySelector(s);};
 var esc=function(v){return String(v==null?"":v).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});};
-var S={st:null,uid:null,email:"",db:null,key:null,salt:null,invite:null,pending:null,
-  gid:null,k:null,g:null,slots:{},me:null,match:null,matchLoaded:false,giftWish:null,myWish:null,wishDraft:null,allMatches:{},
-  tab:"giftee",cfgDraft:null,cfgDirty:false,loaded:false,err:"",subs:[],sub2:{},rolling:false};
+var S={st:null,uid:null,db:null,gid:null,g:null,members:{},pairDoc:null,pair:null,wkDoc:null,wk:null,giftWish:null,reveal:{},tab:"giftee",cfgDraft:null,cfgDirty:false,wishDraft:null,loaded:false,err:"",subs:[],giftSub:null,giftFor:""};
 function T(f){try{if(window.PixoraUsage)PixoraUsage.track(f);}catch(e){}}
 
-/* ---------- crypto for the private copy ---------- */
+/* ---------- crypto ---------- */
 var te=new TextEncoder(),td=new TextDecoder();
 function b64(u){var a=new Uint8Array(u),s="",i;for(i=0;i<a.length;i+=0x8000)s+=String.fromCharCode.apply(null,a.subarray(i,i+0x8000));return btoa(s);}
 function ub(s){var b=atob(s),o=new Uint8Array(b.length),i;for(i=0;i<b.length;i++)o[i]=b.charCodeAt(i);return o;}
+var RSA={name:"RSA-OAEP",hash:"SHA-256"};
+function randKey(){return b64(crypto.getRandomValues(new Uint8Array(32)));}
 function randId(n){var a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",r=crypto.getRandomValues(new Uint8Array(n)),s="",i;for(i=0;i<n;i++)s+=a[r[i]%62];return s;}
 async function sha(s){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",te.encode(s)))).map(function(x){return x.toString(16).padStart(2,"0");}).join("");}
+async function genKeys(){var kp=await crypto.subtle.generateKey({name:"RSA-OAEP",hash:"SHA-256",modulusLength:2048,publicExponent:new Uint8Array([1,0,1])},true,["encrypt","decrypt"]);
+  return {pub:JSON.stringify(await crypto.subtle.exportKey("jwk",kp.publicKey)),priv:JSON.stringify(await crypto.subtle.exportKey("jwk",kp.privateKey))};}
+function impPub(j){return crypto.subtle.importKey("jwk",JSON.parse(j),RSA,false,["encrypt"]);}
+var privKey=null;
+async function myPriv(){if(!privKey)privKey=await crypto.subtle.importKey("jwk",JSON.parse(S.st.priv),RSA,false,["decrypt"]);return privKey;}
 async function aesEnc(key,obj){var iv=crypto.getRandomValues(new Uint8Array(12));return {iv:b64(iv),c:b64(await crypto.subtle.encrypt({name:"AES-GCM",iv:iv},key,te.encode(JSON.stringify(obj))))};}
 async function aesDec(key,o){return JSON.parse(td.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:ub(o.iv)},key,ub(o.c))));}
 async function pinKey(pin,salt){var base=await crypto.subtle.importKey("raw",te.encode(pin),"PBKDF2",false,["deriveKey"]);
   return crypto.subtle.deriveKey({name:"PBKDF2",salt:ub(salt),iterations:300000,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);}
+async function symEnc(k,obj){var key=await crypto.subtle.importKey("raw",ub(k),"AES-GCM",false,["encrypt"]),iv=crypto.getRandomValues(new Uint8Array(12));
+  return {iv:b64(iv),c:b64(await crypto.subtle.encrypt({name:"AES-GCM",iv:iv},key,te.encode(JSON.stringify(obj))))};}
+async function symDec(k,o){var key=await crypto.subtle.importKey("raw",ub(k),"AES-GCM",false,["decrypt"]);
+  return JSON.parse(td.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:ub(o.iv)},key,ub(o.c))));}
+async function seal(pub,obj){var k=randKey(),w=b64(await crypto.subtle.encrypt({name:"RSA-OAEP"},await impPub(pub),ub(k))),box=await symEnc(k,obj);return {w:w,iv:box.iv,c:box.c};}
+async function unseal(o){var k=b64(await crypto.subtle.decrypt({name:"RSA-OAEP"},await myPriv(),ub(o.w)));return symDec(k,o);}
 
-/* ---------- private copy ---------- */
+/* ---------- private state (encrypted by the kit) ---------- */
+function blankWish(){return {items:["","","","",""],sizes:"",loves:"",avoid:"",address:""};}
 function str(v,n){return typeof v==="string"?v.slice(0,n):"";}
-function clean(s){s=s&&typeof s==="object"?s:{};
-  return {groups:(Array.isArray(s.groups)?s.groups:[]).filter(function(g){return g&&/^[A-Za-z0-9]{20}$/.test(g.id);}).map(function(g){return {id:g.id,k:str(g.k,40),title:str(g.title,60),seen:str(g.seen,40)};}).slice(0,30),ts:+s.ts||0};}
+function clean(s){
+  var w=s.wish&&typeof s.wish==="object"?s.wish:{},items=Array.isArray(w.items)?w.items:[];
+  return {priv:str(s.priv,5000),pub:str(s.pub,2000),
+    wish:{items:[0,1,2,3,4].map(function(i){return str(items[i],160);}),sizes:str(w.sizes,120),loves:str(w.loves,200),avoid:str(w.avoid,200),address:str(w.address,300)},
+    groups:(Array.isArray(s.groups)?s.groups:[]).filter(function(g){return g&&/^[A-Za-z0-9]{20}$/.test(g.id);}).map(function(g){return {id:g.id,k:str(g.k,40),title:str(g.title,60)};}).slice(0,30),
+    ts:+s.ts||0};
+}
 var saveT=null,saving=false,saveAgain=false;
-function save(){S.st.ts=Date.now();clearTimeout(saveT);saveT=setTimeout(push,400);}
+function save(){S.st.ts=Date.now();clearTimeout(saveT);saveT=setTimeout(push,500);}
 async function push(){
   if(!S.key||!S.uid)return;if(saving){saveAgain=true;return;}saving=true;
-  try{var box=await aesEnc(S.key,S.st);await S.db.doc("apps/santa/users/"+S.uid).set({v:2,salt:S.salt,iv:box.iv,c:box.c,ts:S.st.ts});}catch(e){}
+  try{var box=await aesEnc(S.key,S.st);await S.db.doc("apps/santa/users/"+S.uid).set({v:1,salt:S.salt,iv:box.iv,c:box.c,ts:S.st.ts});}catch(e){}
   saving=false;if(saveAgain){saveAgain=false;push();}
 }
-function myGroup(gid){return S.st&&S.st.groups.find(function(x){return x.id===gid;});}
 
 /* ---------- helpers ---------- */
 function cfg(){return S.g||{};}
-function nameOf(sid){return (S.slots[sid]&&S.slots[sid].name)||"Someone";}
-function slotIds(){return Object.keys(S.slots).sort(function(a,b){return nameOf(a).localeCompare(nameOf(b));});}
+function nameOf(id){return (S.members[id]&&S.members[id].name)||"Someone";}
 function money(){return cfg().budget?(cfg().currency||"CAD")+" "+cfg().budget:"";}
 function parseDay(d){if(!d||!/^\d{4}-\d{2}-\d{2}$/.test(d))return null;var p=d.split("-").map(Number);return new Date(p[0],p[1]-1,p[2]);}
 function daysLeft(){var d=parseDay(cfg().date);if(!d)return null;var t=new Date();t.setHours(0,0,0,0);return Math.round((d-t)/864e5);}
 function fmtDay(d){var x=parseDay(d);return x?x.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"}):"";}
 function ships(){return cfg().mode==="ship"||cfg().mode==="both";}
-function flash(id,msg,bad){var n=document.getElementById(id);if(n){n.style.color=bad?"var(--bad)":"";n.textContent=msg;setTimeout(function(){if(n.textContent===msg)n.textContent="";},5000);}}
-function isOwner(){return !!S.uid&&!!S.g&&S.g.owner===S.uid;}
-function status(){return cfg().status||"open";}
-function inviteLink(){return S.gid&&S.k?location.origin+location.pathname+"#j="+S.gid+"."+S.k:"";}
+function flash(id,msg){var n=document.getElementById(id);if(n){n.textContent=msg;setTimeout(function(){if(n.textContent===msg)n.textContent="";},4500);}}
+function inviteLink(){var mine=S.st.groups.find(function(x){return x.id===S.gid;});return mine&&mine.k?location.origin+location.pathname+"#j="+S.gid+"."+mine.k:"";}
 function gRef(p){return S.db.doc("apps/santa/groups/"+S.gid+(p?"/"+p:""));}
 function gCol(c){return S.db.collection("apps/santa/groups/"+S.gid+"/"+c);}
-function drawnSet(){return Object.keys(S.slots).sort().join(",");}
-function staleDraw(){return status()!=="open"&&cfg().drawnSlots&&cfg().drawnSlots!==drawnSet();}
-function blankWish(){return {items:["","","","",""],loves:"",sizes:"",avoid:"",address:""};}
-function wishFrom(d){var w=blankWish();if(!d)return w;var it=Array.isArray(d.items)?d.items:[];w.items=[0,1,2,3,4].map(function(i){return str(it[i],160);});
-  ["loves","sizes","avoid","address"].forEach(function(k){w[k]=str(d[k],300);});return w;}
+var isOwner=function(){return !!S.g&&S.g.owner===S.uid;};
 
 /* ---------- header ---------- */
 function header(){
-  var inGroup=!!S.gid;
-  $("#backWrap").innerHTML=inGroup&&S.uid?'<button class="back" data-a="home">‹ My exchanges</button>':"";
-  $("#title").textContent=inGroup?(cfg().title||"Secret Santa"):"Secret Santa";
+  var home=!S.gid;
+  $("#backWrap").innerHTML=home?"":'<button class="back" data-a="home">‹ My exchanges</button>';
+  $("#title").textContent=home?"Secret Santa":(cfg().title||"Secret Santa");
   var f=[];
-  if(inGroup&&S.g){var dl=daysLeft();
+  if(!home&&S.g){var dl=daysLeft();
     if(cfg().date)f.push(fmtDay(cfg().date)+(cfg().time?" · "+cfg().time:""));
     if(dl!=null)f.push(dl>1?dl+" days to go":dl===1?"Tomorrow":dl===0?"Today":"Done");
     if(money())f.push("Budget "+money());
     if(cfg().place)f.push(cfg().place);}
-  if(!inGroup)f.push("Draw names, share wishlists, keep it secret");
+  if(home)f.push("Draw names, share wishlists, keep it secret");
   $("#facts").innerHTML=f.map(function(x){return "<span>"+esc(x)+"</span>";}).join("");
   var tabs=[];
-  if(inGroup&&S.me){tabs=[["giftee","Giftee"],["wish","Wishlist"],["group","Group"]];if(isOwner())tabs.push(["setup","Setup"]);}
+  if(!home&&S.members[S.uid]){tabs=[["giftee","Giftee"],["wish","Wishlist"],["group","Group"]];if(isOwner())tabs.push(["setup","Setup"]);}
   $("#tabs").innerHTML=tabs.map(function(t){return '<button role="tab" data-tab="'+t[0]+'" aria-selected="'+(S.tab===t[0])+'">'+t[1]+"</button>";}).join("");
 }
 
 /* ---------- views ---------- */
-function foot(){return S.uid?'<p class="foot">Signed in as '+esc(S.email||"")+' · <button data-a="signout">Sign out</button></p>':"";}
 function vHome(){
   var gs=S.st.groups;
-  return '<div class="card"><h2>Your exchanges</h2>'+(gs.length?gs.map(function(g){return '<button class="grp" data-open="'+esc(g.id)+'"><span>'+esc(g.title||"Secret Santa")+'</span><span aria-hidden="true">›</span></button>';}).join(""):'<p class="mut">None yet. Start one, or open the invite link a friend sent you.</p>')+"</div>"+
-  '<div class="card"><h2>Start a new Secret Santa</h2><p class="mut">You add everyone\'s names, set the budget and date, then send one link.</p>'+
+  return '<div class="card"><h2>Your exchanges</h2>'+(gs.length?gs.map(function(g){return '<button class="grp" data-open="'+esc(g.id)+'"><span>'+esc(g.title||"Secret Santa")+'</span><span aria-hidden="true">›</span></button>';}).join(""):'<p class="mut">None yet. Start one, or open the invite link a friend sent you.</p>')+'</div>'+
+  '<div class="card"><h2>Start a new Secret Santa</h2><p class="mut">You\'ll set the budget, date and rules, then send your friends one invite link.</p>'+
   '<label for="nt">Name of the exchange</label><input id="nt" maxlength="60" placeholder="Friendsmas 2026">'+
   '<label for="nn">Your name</label><input id="nn" maxlength="40" autocomplete="nickname" placeholder="Sachin">'+
-  '<button class="btn" data-a="create">Create</button><div class="note" id="hnote"></div></div>'+
+  '<button class="btn red" data-a="create">Create</button><div class="note" id="hnote"></div></div>'+
   '<div class="card"><h2>Got an invite?</h2><label for="il">Paste the invite link</label><input id="il" autocapitalize="off" placeholder="https://spoolsync.github.io/pixora/santa/#j=…"><button class="btn ghost" data-a="paste">Open invite</button><div class="note" id="inote"></div></div>'+foot();
 }
-function vPick(){
-  var ids=slotIds();
-  var rows=ids.map(function(sid){var s=S.slots[sid],taken=!!s.claimedBy;
-    return '<button class="grp'+(taken?" off":"")+'" '+(taken?"disabled":'data-pick="'+esc(sid)+'"')+'><span>'+esc(s.name)+"</span><span>"+(taken?'<span class="pill">Joined</span>':"›")+"</span></button>";}).join("");
-  return '<div class="card"><h2>Who are you?</h2>'+(ids.length?'<p class="mut">Tap your name. Then sign in with your email and a 4-digit PIN.</p>'+rows:'<p class="mut">The organizer hasn\'t added names yet. Check back soon.</p>')+
-  '<div class="note" id="pnote"></div></div>'+
-  (cfg().notes||money()||cfg().date?'<div class="card"><h2>The plan</h2><p>'+esc([money()&&"Budget "+money(),cfg().date&&fmtDay(cfg().date),cfg().place].filter(Boolean).join(" · "))+"</p>"+(cfg().notes?"<p>"+esc(cfg().notes)+"</p>":"")+"</div>":"")+foot();
+function foot(){return '<p class="foot">Signed in as '+esc(S.email||"")+' · <button data-a="signout">Sign out</button> · <a href="../" style="color:inherit">Pixora apps</a></p>';}
+function vJoin(){
+  return '<div class="card"><h2>Join '+esc(cfg().title||"this Secret Santa")+'</h2><p class="mut">Pick the name your friends know you by. Only the person who draws you will ever see your wishlist.</p>'+
+  '<label for="jn">Your name</label><input id="jn" maxlength="40" autocomplete="nickname"><button class="btn" data-a="join">Join</button><div class="note" id="jnote"></div></div>';
 }
-function confetti(){var c=["#e2b13c","#cf4a3f","#4f7fd6","#1f8a4c","#e48173"],o="",i;
-  for(i=0;i<26;i++){var x=(i*37)%97,y=i%2?(i*7)%12:88+(i*5)%10;o+='<rect x="'+x+'%" y="'+y+'%" width="7" height="11" rx="1.5" fill="'+c[i%5]+'" style="animation-delay:'+(i%8)*60+'ms"/>';}
-  return '<svg class="confetti" aria-hidden="true">'+o+"</svg>";}
 function vGiftee(){
-  var st=status();
-  if(st==="open")return '<div class="card"><h2>Names aren\'t drawn yet</h2><p class="mut">'+(isOwner()?"Add everyone's names in Setup, then tap Draw names.":"The organizer will draw soon. Fill in your wishlist meanwhile, so your Santa knows what to get you.")+"</p>"+
-    '<button class="btn" data-tab="'+(isOwner()?"setup":"wish")+'">'+(isOwner()?"Go to setup":"Fill in my wishlist")+"</button></div>";
-  if(!S.matchLoaded)return '<div class="card"><p class="mut">Loading…</p></div>';
-  if(!S.match)return '<div class="card warn"><h2>You\'re not in this draw yet</h2><p class="mut">You were added after names were drawn. Ask the organizer to draw again.</p></div>';
-  var g=myGroup(S.gid),seen=g&&g.seen===cfg().drawId;
-  if(S.rolling)return '<div class="drawn"><div class="k">Drawing…</div><div class="box"><div class="nm" id="roll">…</div></div></div>';
-  if(!seen)return '<div class="drawn">'+'<div class="k">Your turn</div><div class="box"><div class="nm">?</div></div><div class="sub">Tap below to draw the name of the person you\'ll buy a gift for.</div>'+
-    '<button class="btn" data-a="drawMine">Draw a name</button></div>';
-  var to=S.match.to,w=S.giftWish,wl;
-  if(!w)wl='<p class="mut">'+esc(nameOf(to))+" hasn't filled in a wishlist yet. Check back later.</p>";
-  else{var items=w.items.filter(function(x){return x&&x.trim();});
+  var st=cfg().status||"open",n=Object.keys(S.members).length;
+  if(st==="open")return '<div class="card"><h2>Names aren\'t drawn yet</h2><p class="mut">'+n+(n===1?" person has":" people have")+" joined. Fill in your wishlist now. It's shared with your Santa automatically after the draw.</p>"+(isOwner()?'<button class="btn" data-tab="setup">Go to setup</button>':"")+"</div>";
+  if(!S.pair)return '<div class="card warn"><h2>You\'re not in this draw</h2><p class="mut">You joined after names were drawn. Ask the organizer to redo the draw.</p></div>';
+  var g=S.pair.to,w=S.giftWish,wl;
+  if(!w)wl='<p class="mut">'+esc(nameOf(g))+" hasn't opened the app since the draw, so their wishlist isn't shared yet. Nudge the group chat.</p>";
+  else{var items=(w.items||[]).filter(function(x){return x&&String(x).trim();});
     wl=(items.length?'<ul class="wl">'+items.map(function(i){return "<li>"+esc(i)+"</li>";}).join("")+"</ul>":'<p class="mut">No gift ideas listed yet.</p>')+
       (w.loves?"<p><b>Loves:</b> "+esc(w.loves)+"</p>":"")+(w.sizes?"<p><b>Sizes:</b> "+esc(w.sizes)+"</p>":"")+
       (w.avoid?"<p><b>Please avoid:</b> "+esc(w.avoid)+"</p>":"")+(ships()&&w.address?"<p><b>Ship to:</b><br>"+esc(w.address).replace(/\n/g,"<br>")+"</p>":"");}
-  var by=cfg().mode==="ship"&&cfg().shipBy?cfg().shipBy:cfg().date,ready=!!(S.slots[S.me]&&S.slots[S.me].ready);
-  return '<div class="drawn">'+confetti()+'<div class="k">My drawn name</div><div class="box"><div class="nm">'+esc(nameOf(to))+'</div></div><div class="sub">'+esc([money()&&"Spend about "+money(),by&&"by "+fmtDay(by)].filter(Boolean).join(" · "))+"</div></div>"+
+  var by=cfg().mode==="ship"&&cfg().shipBy?cfg().shipBy:cfg().date;
+  var ready=!!(S.members[S.uid]&&S.members[S.uid].ready);
+  return '<div class="drawn">'+confetti()+'<div class="k">My drawn name</div><div class="box"><div class="nm">'+esc(nameOf(g))+'</div></div><div class="sub">'+esc([money()&&"Spend about "+money(),by&&"by "+fmtDay(by)].filter(Boolean).join(" · "))+"</div></div>"+
     (cfg().theme?'<div class="card"><b>Theme:</b> '+esc(cfg().theme)+"</div>":"")+
-    '<div class="card"><h2>'+esc(nameOf(to))+"'s wishlist</h2>"+wl+
+    '<div class="card"><h2>'+esc(nameOf(g))+"'s wishlist</h2>"+wl+
     '<label class="chk"><input type="checkbox" id="ready"'+(ready?" checked":"")+"> I've got the gift</label><p class=\"small mut\">The group only sees that you're ready, never what you bought or for whom.</p></div>"+
-    '<p class="small mut">Keep this screen to yourself. Nobody else can see who you drew.</p>';
+    '<p class="small mut">Keep this screen to yourself. Nobody else, not even the organizer, can see who you drew.</p>';
 }
+function confetti(){var c=["#e2b13c","#cf4a3f","#4f7fd6","#1f8a4c","#e48173"],o="",i;
+  for(i=0;i<26;i++){var x=(i*37)%97,y=i%2?(i*7)%12:88+(i*5)%10;o+='<rect x="'+x+'%" y="'+y+'%" width="7" height="11" rx="1.5" fill="'+c[i%5]+'" style="animation-delay:'+(i%8)*60+'ms;transform-box:fill-box;transform-origin:center"/>';}
+  return '<svg class="confetti" aria-hidden="true">'+o+"</svg>";}
 function vWish(){
-  var w=S.wishDraft||blankWish();
-  return '<div class="card"><h2>My wishlist</h2><p class="mut">Only the person who draws your name can see this.</p>'+
+  var w=S.wishDraft,st=cfg().status||"open";
+  return '<div class="card"><h2>My wishlist</h2><p class="mut">Only the person who draws your name can read this.'+(st==="open"?" It unlocks for them after the draw.":S.wk?" Your Santa can see it now.":"")+"</p>"+
   w.items.map(function(v,i){return '<label for="wi'+i+'">Gift idea '+(i+1)+'</label><input id="wi'+i+'" data-w="items.'+i+'" value="'+esc(v)+'" maxlength="160"'+(i===0?' placeholder="A cozy wool scarf in navy"':"")+">";}).join("")+
   '<label for="wl">Things I love</label><input id="wl" data-w="loves" value="'+esc(w.loves)+'" maxlength="200" placeholder="Coffee, board games, anything matcha">'+
   '<label for="ws">My sizes</label><input id="ws" data-w="sizes" value="'+esc(w.sizes)+'" maxlength="120" placeholder="Shirt M, shoe 9">'+
   '<label for="wa">Please avoid</label><input id="wa" data-w="avoid" value="'+esc(w.avoid)+'" maxlength="200" placeholder="Candles, mugs">'+
   (ships()?'<label for="wad">Shipping address</label><textarea id="wad" data-w="address" maxlength="300">'+esc(w.address)+"</textarea>":"")+
-  '<button class="btn" data-a="saveWish">Save wishlist</button><div class="note" id="wnote"></div></div>';
+  '<button class="btn" data-a="saveWish">Save wishlist</button><div class="note" id="wnote"></div><p class="small mut">The same wishlist is used in every exchange you\'re in.</p></div>';
 }
-function inviteCard(){var link=inviteLink();if(!link)return "";
-  return '<div class="card"><h2>Invite your friends</h2><p class="mut small">Send this link to the group. Each person taps their name, signs in, and draws.</p><div class="link">'+esc(link)+'</div><button class="btn" data-a="share">Share invite</button><button class="btn ghost" data-a="copy">Copy link</button><div class="note" id="gnote"></div></div>';}
 function vGroup(){
-  var ids=slotIds(),st=status(),rdy=ids.filter(function(i){return S.slots[i].ready;}).length,rev="";
-  if(st==="revealed")rev='<div class="card"><h2>The big reveal</h2><ul class="people">'+ids.map(function(g){var m=S.allMatches[g];return "<li><span>"+esc(nameOf(g))+" → "+(m?esc(nameOf(m.to)):"…")+"</span></li>";}).join("")+"</ul></div>";
+  var ids=Object.keys(S.members).sort(function(a,b){return nameOf(a).localeCompare(nameOf(b));}),st=cfg().status||"open";
+  var rdy=ids.filter(function(i){return S.members[i].ready;}).length,rev="";
+  if(st==="revealed")rev='<div class="card"><h2>The big reveal</h2><ul class="people">'+ids.map(function(g){return "<li><span>"+esc(nameOf(g))+" → "+(S.reveal[g]?esc(nameOf(S.reveal[g].to)):'<span class="mut">hasn\'t opened the app yet</span>')+"</span></li>";}).join("")+"</ul></div>";
   var mode={person:"In person",ship:"Shipping gifts",both:"In person + shipping"}[cfg().mode]||"";
+  var link=inviteLink();
   return rev+'<div class="card"><h2>'+ids.length+" in the group</h2>"+(st!=="open"?'<p class="mut">'+rdy+" of "+ids.length+" have their gift.</p>":"")+
-  '<ul class="people">'+ids.map(function(i){var s=S.slots[i];return "<li><span>"+esc(s.name)+(i===S.me?" (you)":"")+"</span>"+
-    (!s.claimedBy?'<span class="pill">Not joined yet</span>':st!=="open"?'<span class="pill'+(s.ready?" ok":"")+'">'+(s.ready?"Ready":"Shopping")+"</span>":'<span class="pill ok">Joined</span>')+"</li>";}).join("")+"</ul></div>"+
-  inviteCard()+
+  '<ul class="people">'+ids.map(function(i){return "<li><span>"+esc(nameOf(i))+(i===S.uid?" (you)":"")+(S.g.owner===i?' <span class="small mut">organizer</span>':"")+"</span>"+(st!=="open"?'<span class="pill'+(S.members[i].ready?" ok":"")+'">'+(S.members[i].ready?"Ready":"Shopping")+"</span>":"")+"</li>";}).join("")+"</ul>"+
+  (st==="open"&&link?'<label>Invite friends with this link</label><div class="link">'+esc(link)+'</div><button class="btn" data-a="share">Share invite</button><button class="btn ghost" data-a="copy">Copy link</button><div class="note" id="gnote"></div>':"")+"</div>"+
   '<div class="card"><h2>The plan</h2><p>'+esc([mode,money()&&"Budget "+money(),cfg().date&&fmtDay(cfg().date)+(cfg().time?" at "+cfg().time:""),cfg().place].filter(Boolean).join(" · ")||"Waiting on the organizer.")+"</p>"+
-  (cfg().mode!=="person"&&cfg().shipBy?"<p><b>Ship by:</b> "+esc(fmtDay(cfg().shipBy))+"</p>":"")+(cfg().theme?"<p><b>Theme:</b> "+esc(cfg().theme)+"</p>":"")+(cfg().notes?"<p>"+esc(cfg().notes)+"</p>":"")+"</div>"+foot();
+  (cfg().mode!=="person"&&cfg().shipBy?"<p><b>Ship by:</b> "+esc(fmtDay(cfg().shipBy))+"</p>":"")+(cfg().theme?"<p><b>Theme:</b> "+esc(cfg().theme)+"</p>":"")+(cfg().notes?"<p>"+esc(cfg().notes)+"</p>":"")+"</div>"+
+  (!isOwner()&&st==="open"?'<button class="btn ghost" data-a="leave">Leave this exchange</button>':"");
 }
 function vSetup(){
-  var c=S.cfgDraft,ids=slotIds(),st=status();
+  var c=S.cfgDraft,ids=Object.keys(S.members),st=cfg().status||"open";
   var opt=function(sel){return ids.map(function(i){return '<option value="'+esc(i)+'"'+(sel===i?" selected":"")+">"+esc(nameOf(i))+"</option>";}).join("");};
-  var ex=(c.exclusions||[]).map(function(p){return p.split("|");}).filter(function(p){return S.slots[p[0]]&&S.slots[p[1]];});
+  var ex=(c.exclusions||[]).map(function(p){return p.split("|");}).filter(function(p){return S.members[p[0]]&&S.members[p[1]];});
   var f=function(id,key,lab,attrs){return '<label for="'+id+'">'+lab+'</label><input id="'+id+'" data-c="'+key+'" value="'+esc(c[key])+'" '+(attrs||"")+">";};
-  var people='<div class="card"><h2>1. Who\'s in?</h2><p class="mut small">Add everyone\'s name, including yours. Friends pick their name from this list when they open your link.</p><ul class="people">'+
-    ids.map(function(i){var s=S.slots[i];return "<li><span>"+esc(s.name)+(i===S.me?" (you)":"")+' <span class="small mut">'+(s.claimedBy?"joined":"not joined yet")+"</span></span><span>"+
-      (s.claimedBy&&i!==S.me?'<button class="x" data-reset="'+esc(i)+'">Reset</button> ':"")+(i!==S.me?'<button class="x" data-rm="'+esc(i)+'">Remove</button>':"")+"</span></li>";}).join("")+"</ul>"+
-    '<label for="an">Add names</label><input id="an" maxlength="200" placeholder="Savetha, Ravi, Mimmi"><p class="small mut">Add one, or several separated by commas.</p><button class="btn ghost" data-a="addNames">Add</button><div class="note" id="anote"></div></div>';
-  var excl='<div class="card"><h2>2. Who can\'t draw whom</h2><p class="mut small">Couples, roommates, siblings: they\'ll never draw each other.</p><ul class="people">'+
-    (ex.map(function(p){return "<li><span>"+esc(nameOf(p[0]))+" ↔ "+esc(nameOf(p[1]))+'</span><button class="x" data-unex="'+esc(p.join("|"))+'">Remove</button></li>';}).join("")||'<li class="mut">No exclusions.</li>')+"</ul>"+
-    (ids.length>1?'<div class="row"><div><label for="ea">Person</label><select id="ea">'+opt(ids[0])+'</select></div><div><label for="eb">Can\'t draw</label><select id="eb">'+opt(ids[1])+'</select></div></div><button class="btn ghost" data-a="addEx">Add exclusion</button><div class="note" id="enote"></div>':"")+
-    '<label class="chk"><input type="checkbox" id="noswap"'+(c.noSwap?" checked":"")+"> Avoid two people drawing each other</label></div>";
-  var details='<div class="card"><h2>3. Event details</h2>'+
-    f("ct","title","Event name",'maxlength="60"')+
-    '<div class="row"><div>'+f("cb","budget","Budget per gift",'inputmode="decimal" maxlength="8" placeholder="40"')+'</div><div><label for="cc">Currency</label><select id="cc" data-c="currency">'+["CAD","USD","INR","GBP","EUR"].map(function(x){return "<option"+(c.currency===x?" selected":"")+">"+x+"</option>";}).join("")+"</select></div></div>"+
-    '<div class="row"><div>'+f("cd","date","Exchange date",'type="date"')+"</div><div>"+f("ctm","time","Time",'type="time"')+"</div></div>"+
-    '<label for="cm">How are gifts exchanged?</label><select id="cm" data-c="mode">'+[["person","Everyone in person"],["ship","Everyone ships gifts"],["both","Mix of in person and shipping"]].map(function(o){return '<option value="'+o[0]+'"'+(c.mode===o[0]?" selected":"")+">"+o[1]+"</option>";}).join("")+"</select>"+
-    (c.mode!=="person"?f("csb","shipBy","Ship gifts by",'type="date"'):"")+
-    f("cp","place","Place",'maxlength="100" placeholder="Sachin\'s place"')+
-    f("cth","theme","Theme (optional)",'maxlength="100" placeholder="Something handmade + a snack"')+
-    '<label for="cn">Notes for everyone</label><textarea id="cn" data-c="notes" maxlength="400">'+esc(c.notes)+"</textarea>"+
-    '<button class="btn ghost" data-a="saveCfg">Save details</button><div class="note" id="cnote"></div></div>';
-  var draw='<div class="card'+(staleDraw()?" warn":"")+'"><h2>4. Draw names</h2><p class="mut">'+
-    (st==="open"?ids.length+" names. Draw when the list is complete. You won't see anyone's match, including your own until you draw it yourself.":
-     staleDraw()?"The names changed since the draw. Draw again so everyone is included.":
-     st==="drawn"?"Names are drawn. Everyone draws their own name from the link.":"The reveal is on: everyone can see who had whom.")+"</p>"+
-    (st==="open"?'<button class="btn" data-a="draw"'+(ids.length<3?" disabled":"")+">Draw names</button>"+(ids.length<3?'<p class="small mut">Add at least 3 names.</p>':""):"")+
-    (st!=="open"?(staleDraw()?'<button class="btn" data-a="draw">Draw again</button>':'<button class="btn ghost" data-a="redo">Draw again</button>'):"")+
-    (st==="drawn"?'<button class="btn ghost" data-a="reveal">Start the reveal</button>':"")+
-    (st==="revealed"?'<button class="btn ghost" data-a="hide">Hide the reveal</button>':"")+
-    '<div class="note" id="dnote"></div></div>';
-  return people+excl+details+draw+(st!=="open"?inviteCard():"")+
-    '<div class="card"><h2>Delete this exchange</h2><p class="mut small">Removes it for everyone.</p><button class="btn ghost" data-a="delete">Delete exchange</button></div>'+foot();
+  return '<div class="card"><h2>Event details</h2>'+
+  f("ct","title","Event name",'maxlength="60"')+
+  '<div class="row"><div>'+f("cb","budget","Budget per gift",'inputmode="decimal" maxlength="8" placeholder="40"')+'</div><div><label for="cc">Currency</label><select id="cc" data-c="currency">'+["CAD","USD","INR","GBP","EUR"].map(function(x){return "<option"+(c.currency===x?" selected":"")+">"+x+"</option>";}).join("")+"</select></div></div>"+
+  '<div class="row"><div>'+f("cd","date","Exchange date",'type="date"')+"</div><div>"+f("ctm","time","Time",'type="time"')+"</div></div>"+
+  '<label for="cm">How are gifts exchanged?</label><select id="cm" data-c="mode">'+[["person","Everyone in person"],["ship","Everyone ships gifts"],["both","Mix of in person and shipping"]].map(function(o){return '<option value="'+o[0]+'"'+(c.mode===o[0]?" selected":"")+">"+o[1]+"</option>";}).join("")+"</select>"+
+  (c.mode!=="person"?f("csb","shipBy","Ship gifts by",'type="date"'):"")+
+  f("cp","place","Place",'maxlength="100" placeholder="Sachin\'s place"')+
+  f("cth","theme","Theme (optional)",'maxlength="100" placeholder="Something handmade + a snack"')+
+  '<label for="cn">Notes for everyone</label><textarea id="cn" data-c="notes" maxlength="400">'+esc(c.notes)+"</textarea>"+
+  '<button class="btn" data-a="saveCfg">Save details</button><div class="note" id="cnote"></div></div>'+
+  '<div class="card"><h2>Who can\'t draw whom</h2><p class="mut small">Couples, roommates, siblings: they\'ll never draw each other.</p><ul class="people">'+
+  (ex.map(function(p){return "<li><span>"+esc(nameOf(p[0]))+" ↔ "+esc(nameOf(p[1]))+'</span><button class="x" data-unex="'+esc(p.join("|"))+'">Remove</button></li>';}).join("")||'<li class="mut">No exclusions.</li>')+"</ul>"+
+  (ids.length>1?'<div class="row"><div><label for="ea">Person</label><select id="ea">'+opt(ids[0])+'</select></div><div><label for="eb">Can\'t draw</label><select id="eb">'+opt(ids[1])+'</select></div></div><button class="btn ghost" data-a="addEx">Add exclusion</button><div class="note" id="enote"></div>':'<p class="mut small">Add exclusions once people join.</p>')+
+  '<label class="chk"><input type="checkbox" id="noswap"'+(c.noSwap?" checked":"")+"> Avoid two people drawing each other</label></div>"+
+  '<div class="card"><h2>Draw names</h2><p class="mut">'+ids.length+" joined. "+(st==="open"?"Draw once everyone is in.":st==="drawn"?"Names are drawn. You only see your own giftee, like everyone else.":"The reveal is on.")+"</p>"+
+  (st==="open"?'<ul class="people">'+ids.map(function(i){return "<li><span>"+esc(nameOf(i))+"</span>"+(i!==S.uid?'<button class="x" data-rm="'+esc(i)+'">Remove</button>':"")+"</li>";}).join("")+"</ul>":"")+
+  (st==="open"?'<button class="btn red" data-a="draw"'+(ids.length<3?" disabled":"")+">Draw names</button>"+(ids.length<3?'<p class="small mut">Need at least 3 people.</p>':""):"")+
+  (st==="drawn"?'<button class="btn" data-a="reveal">Start the reveal</button><button class="btn ghost" data-a="redo">Redo the draw</button>':"")+
+  (st==="revealed"?'<button class="btn ghost" data-a="hide">Hide the reveal</button>':"")+
+  '<div class="note" id="dnote"></div></div>'+
+  '<div class="card"><h2>Delete this exchange</h2><p class="mut small">Removes it for everyone.</p><button class="btn ghost" data-a="delete">Delete exchange</button></div>';
 }
 function render(force){
+  if(!S.st)return;
   header();
   var a=document.activeElement;
   if(!force&&a&&$("#view").contains(a)&&a.matches("input,textarea,select"))return;
-  if(S.rolling&&!force)return;
   var h;
-  if(!S.gid)h=S.st?vHome():"";
-  else if(S.err)h='<div class="card warn"><p>'+esc(S.err)+"</p>"+(S.uid?'<button class="btn ghost" data-a="home">Back</button>':"")+"</div>";
-  else if(!S.loaded)h='<div class="card"><p class="mut">Opening…</p></div>';
-  else if(!S.me)h=vPick();
+  if(!S.gid)h=vHome();
+  else if(S.err)h='<div class="card warn"><p>'+esc(S.err)+'</p><button class="btn ghost" data-a="home">Back</button></div>';
+  else if(!S.loaded)h='<div class="card"><p class="mut">Opening the exchange…</p></div>';
+  else if(!S.members[S.uid])h=vJoin();
   else h=({giftee:vGiftee,wish:vWish,group:vGroup,setup:isOwner()?vSetup:vGiftee}[S.tab]||vGiftee)();
   $("#view").innerHTML=h;
 }
 
-/* ---------- live data for one exchange ---------- */
-function unsubAll(){S.subs.forEach(function(u){try{u();}catch(e){}});S.subs=[];Object.keys(S.sub2).forEach(function(k){try{S.sub2[k]();}catch(e){}});S.sub2={};}
-function closeGroup(){unsubAll();retries={};S.gid=null;S.k=null;S.g=null;S.slots={};S.me=null;S.match=null;S.matchLoaded=false;S.giftWish=null;S.myWish=null;S.wishDraft=null;S.allMatches={};
-  S.loaded=false;S.err="";S.cfgDraft=null;S.cfgDirty=false;S.rolling=false;}
+/* ---------- opening an exchange ---------- */
+function closeGroup(){S.subs.forEach(function(u){try{u();}catch(e){}});S.subs=[];if(S.giftSub)S.giftSub();S.giftSub=null;S.giftFor="";
+  S.gid=null;S.g=null;S.members={};S.pairDoc=null;S.pair=null;S.wkDoc=null;S.wk=null;S.giftWish=null;S.reveal={};S.loaded=false;S.err="";S.cfgDraft=null;S.cfgDirty=false;S.joinKey=null;}
 function draftCfg(){var g=S.g||{};return {title:g.title||"",budget:g.budget||"",currency:g.currency||"CAD",date:g.date||"",time:g.time||"",mode:g.mode||"person",shipBy:g.shipBy||"",place:g.place||"",theme:g.theme||"",notes:g.notes||"",exclusions:(g.exclusions||[]).slice(),noSwap:g.noSwap!==false};}
-function sub(key,make){if(S.sub2[key])return;S.sub2[key]=make();}
-var retries={};
-function retry(key,gid){drop(key);retries[key]=(retries[key]||0)+1;if(retries[key]>6)return false;setTimeout(function(){if(S.gid===gid)afterSlots();},1200*retries[key]);return true;}
-function drop(key){if(S.sub2[key]){try{S.sub2[key]();}catch(e){}delete S.sub2[key];}}
-function openGroup(gid,k){
-  closeGroup();S.gid=gid;S.k=k||((myGroup(gid)||{}).k)||null;S.tab="giftee";render(true);
-  var t=setTimeout(function(){if(!S.loaded){S.err="Can't reach this exchange. Check your connection.";render(true);}},12000);
-  var gotG=false,gotS=false;
-  function ready(){if(gotG&&gotS&&!S.loaded){S.loaded=true;clearTimeout(t);if(isOwner()&&status()==="open")S.tab="setup";}}
+async function openGroup(gid,joinKey){
+  closeGroup();S.gid=gid;S.joinKey=joinKey||null;S.tab="giftee";render(true);
+  var tm=setTimeout(function(){if(!S.loaded){S.err="Can't reach this exchange. Check your connection, or ask for a fresh invite link.";render(true);}},12000);
+  var mine=S.st.groups.find(function(x){return x.id===gid;});
+  /* Member? (a member can read the group) */
+  var isMember=false;
+  try{var m=await gRef("members/"+S.uid).get();isMember=m.exists;}catch(e){}
+  if(!isMember&&!joinKey){
+    clearTimeout(tm);
+    if(mine){S.st.groups=S.st.groups.filter(function(x){return x.id!==gid;});save();S.err="You're no longer in this exchange.";}
+    else S.err="Open the invite link from your friend to join.";
+    S.loaded=true;return render(true);
+  }
+  if(!isMember){ /* not yet a member: we can't read the group, show join */
+    clearTimeout(tm);S.g={title:"this Secret Santa"};S.loaded=true;return render(true);
+  }
+  listenGroup(tm);
+}
+function listenGroup(tm){
+  var gid=S.gid;
   S.subs.push(gRef().onSnapshot(function(s){
     if(S.gid!==gid)return;
-    if(!s.exists){clearTimeout(t);if(S.st){S.st.groups=S.st.groups.filter(function(x){return x.id!==gid;});save();}S.err="This exchange doesn't exist anymore.";S.loaded=true;return render(true);}
-    var prevDraw=S.g&&S.g.drawId,prevStatus=S.g&&S.g.status;S.g=s.data();gotG=true;
-    if(!S.cfgDraft||!S.cfgDirty)S.cfgDraft=draftCfg();
-    var mg=myGroup(gid);if(mg&&mg.title!==S.g.title){mg.title=S.g.title;save();}
-    if(prevDraw!==S.g.drawId||prevStatus!==S.g.status){drop("match");drop("gift");S.match=null;S.matchLoaded=false;drop("all");S.allMatches={};}
-    ready();if(S.loaded)afterSlots();render();
-  },function(){clearTimeout(t);S.err="Couldn't open this exchange. Ask for a fresh invite link.";S.loaded=true;render(true);}));
-  S.subs.push(gCol("slots").onSnapshot(function(q){
-    if(S.gid!==gid)return;var o={};q.docs.forEach(function(d){o[d.id]=d.data();});S.slots=o;gotS=true;
-    ready();if(S.loaded)afterSlots();render();
-  },function(){}));
+    if(!s.exists){clearTimeout(tm);S.st.groups=S.st.groups.filter(function(x){return x.id!==gid;});save();S.err="This exchange was deleted.";S.loaded=true;return render(true);}
+    S.g=s.data();if(!S.cfgDraft||!S.cfgDirty)S.cfgDraft=draftCfg();
+    var mine=S.st.groups.find(function(x){return x.id===gid;});if(mine&&mine.title!==S.g.title){mine.title=S.g.title;save();}
+    if(S.g.owner===S.uid&&S.tab==="giftee"&&!S.loaded&&(S.g.status||"open")==="open")S.tab="setup";
+    onPair();publishWish();render();
+  },function(){S.err="Couldn't open this exchange.";render(true);}));
+  S.subs.push(gCol("members").onSnapshot(function(q){if(S.gid!==gid)return;var o={};q.docs.forEach(function(d){o[d.id]=d.data();});S.members=o;clearTimeout(tm);S.loaded=true;S.err="";render();},function(){}));
+  S.subs.push(gRef("pairs/"+S.uid).onSnapshot(function(s){if(S.gid!==gid)return;S.pairDoc=s.exists?s.data():null;onPair();},function(){}));
+  S.subs.push(gRef("wishkeys/"+S.uid).onSnapshot(function(s){if(S.gid!==gid)return;S.wkDoc=s.exists?s.data():null;S.wk=null;publishWish();},function(){}));
+  S.subs.push(gCol("reveal").onSnapshot(function(q){if(S.gid!==gid)return;var o={};q.docs.forEach(function(d){o[d.id]=d.data();});S.reveal=o;onPair();},function(){}));
 }
-function afterSlots(){
-  if(!S.uid)return;
-  var me=null;Object.keys(S.slots).forEach(function(sid){if(S.slots[sid].claimedBy===S.uid)me=sid;});
-  if(me!==S.me){S.me=me;drop("match");drop("mywish");drop("gift");S.match=null;S.matchLoaded=false;S.giftWish=null;S.wishDraft=null;}
-  if(S.me&&!myGroup(S.gid)&&S.k){S.st.groups.unshift({id:S.gid,k:S.k,title:cfg().title||"",seen:""});save();}
-  if(!S.me){if(S.pending&&S.pending.gid===S.gid){var p=S.pending;S.pending=null;claim(p.sid);}return;}
-  var gid=S.gid,me2=S.me;
-  sub("mywish",function(){return gRef("wishlists/"+me2).onSnapshot(function(s){if(S.gid!==gid)return;S.myWish=s.exists?wishFrom(s.data()):null;if(!S.wishDraft)S.wishDraft=S.myWish||blankWish();render();},function(){if(retry("mywish",gid))return;if(!S.wishDraft){S.wishDraft=blankWish();render();}});});
-  if(status()!=="open"&&cfg().drawId)sub("match",function(){return gRef("matches/"+me2).onSnapshot(function(s){
-    if(S.gid!==gid)return;var d=s.exists?s.data():null;S.match=d&&d.drawId===cfg().drawId?d:null;S.matchLoaded=true;
-    if(S.match){var to=S.match.to;if(S.giftFor!==to){drop("gift");S.giftFor=to;S.giftWish=null;}sub("gift",function(){return gRef("wishlists/"+to).onSnapshot(function(w){if(S.gid!==gid)return;S.giftWish=w.exists?wishFrom(w.data()):null;render();},function(){if(retry("gift",gid))return;S.giftWish=null;render();});});}
-    retries.match=0;render();},function(){if(retry("match",gid))return;S.match=null;S.matchLoaded=true;render();});});
-  if(status()==="revealed")sub("all",function(){return gCol("matches").onSnapshot(function(q){if(S.gid!==gid)return;var o={};q.docs.forEach(function(d){o[d.id]=d.data();});S.allMatches=o;render();},function(){retry("all",gid);});});
+function watchGift(to,k){
+  if(S.giftFor===to+k)return;S.giftFor=to+k;if(S.giftSub)S.giftSub();S.giftWish=null;var gid=S.gid;
+  S.giftSub=gRef("wishlists/"+to).onSnapshot(async function(s){
+    if(S.gid!==gid)return;var d=s.exists?s.data():null;
+    if(d&&d.drawId===cfg().drawId){try{S.giftWish=await symDec(k,d);}catch(e){S.giftWish=null;}}else S.giftWish=null;render();
+  },function(){});
+}
+async function onPair(){
+  var p=S.pairDoc;S.pair=null;
+  if(p&&p.drawId&&p.drawId===cfg().drawId&&(cfg().status||"open")!=="open"){try{S.pair=await unseal(p.s);watchGift(S.pair.to,S.pair.k);}catch(e){}}
+  if(S.pair&&cfg().status==="revealed"&&!S.reveal[S.uid])gRef("reveal/"+S.uid).set({to:S.pair.to}).catch(function(){});
+  render();
+}
+var pubbing=false;
+async function publishWish(){
+  var w=S.wkDoc;if(!w||!S.gid||w.drawId!==cfg().drawId||(cfg().status||"open")==="open"||pubbing)return;
+  pubbing=true;
+  try{var k=(await unseal(w.s)).k;S.wk=k;var cur=await gRef("wishlists/"+S.uid).get();var box=await symEnc(k,S.st.wish);
+    if(!cur.exists||cur.data().drawId!==w.drawId||cur.data().ts!==S.st.ts)await gRef("wishlists/"+S.uid).set({drawId:w.drawId,iv:box.iv,c:box.c,ts:S.st.ts||0});}
+  catch(e){}
+  pubbing=false;render();
 }
 
 /* ---------- actions ---------- */
 async function create(){
   var t=$("#nt").value.trim(),n=$("#nn").value.trim();
-  if(!t||!n)return flash("hnote","Add a name for the exchange and your name.",1);
+  if(!t||!n)return flash("hnote","Add a name for the exchange and your name.");
   flash("hnote","Creating…");
   try{
-    var gid=randId(20),k=randId(24),jh=await sha(k),sid=randId(12),db=S.db,base="apps/santa/groups/"+gid;
-    await db.doc(base).set({owner:S.uid,jh:jh,title:t.slice(0,60),currency:"CAD",mode:"person",status:"open",exclusions:[],noSwap:true,at:Date.now()});
-    var b=db.batch();
-    b.set(db.doc(base+"/slots/"+sid),{name:n.slice(0,40),claimedBy:S.uid,ready:false,at:Date.now()});
-    b.set(db.doc(base+"/members/"+S.uid),{slot:sid,t:k,at:Date.now()});
-    await b.commit();
-    S.st.groups.unshift({id:gid,k:k,title:t.slice(0,60),seen:""});save();T("create_group");
-    openGroup(gid,k);
-  }catch(e){flash("hnote","Couldn't create it. Check your connection and try again.",1);}
+    var gid=randId(20),k=randId(24),jh=await sha(k);
+    await S.db.doc("apps/santa/groups/"+gid).set({owner:S.uid,jh:jh,title:t.slice(0,60),currency:"CAD",mode:"person",status:"open",exclusions:[],noSwap:true,at:Date.now()});
+    await S.db.doc("apps/santa/groups/"+gid+"/members/"+S.uid).set({name:n.slice(0,40),pub:S.st.pub,ready:false,t:k,at:Date.now()});
+    S.st.groups.unshift({id:gid,k:k,title:t.slice(0,60)});save();T("create_group");
+    await openGroup(gid);S.tab="setup";render(true);
+  }catch(e){flash("hnote","Couldn't create it. Check your connection and try again.");}
 }
-async function claim(sid){
-  var s=S.slots[sid];if(!s)return;
-  if(s.claimedBy&&s.claimedBy!==S.uid){flash("pnote",s.name+" was already picked. If that's you, ask the organizer to reset it.",1);return;}
-  if(!S.k){S.err="Open the invite link from the organizer to join.";return render(true);}
-  try{var b=S.db.batch();b.update(gRef("slots/"+sid),{claimedBy:S.uid});b.set(gRef("members/"+S.uid),{slot:sid,t:S.k,at:Date.now()});await b.commit();T("join_group");}
-  catch(e){render(true);flash("pnote","Couldn't pick that name. It may have just been taken, or the link is old.",1);}
+async function join(){
+  var n=$("#jn").value.trim();if(!n)return flash("jnote","Add your name first.");
+  flash("jnote","Joining…");
+  try{
+    await gRef("members/"+S.uid).set({name:n.slice(0,40),pub:S.st.pub,ready:false,t:S.joinKey,at:Date.now()});
+    var g=S.st.groups.find(function(x){return x.id===S.gid;});if(!g)S.st.groups.unshift({id:S.gid,k:S.joinKey,title:""});save();T("join_group");
+    var gid=S.gid;closeGroup();S.gid=gid;S.tab="wish";S.wishDraft=JSON.parse(JSON.stringify(S.st.wish));listenGroup(setTimeout(function(){},1));render(true);
+  }catch(e){flash("jnote","That invite link doesn't work anymore. Ask for a fresh one.");}
 }
-function pick(sid){
-  if(S.uid)return claim(sid);
-  S.pending={gid:S.gid,sid:sid,name:nameOf(sid)};gateSignIn("");
-}
-async function addNames(){
-  var raw=$("#an").value,names=raw.split(/[,\n]/).map(function(x){return x.trim().slice(0,40);}).filter(Boolean);
-  if(!names.length)return flash("anote","Type a name first.",1);
-  var have={};Object.keys(S.slots).forEach(function(i){have[S.slots[i].name.toLowerCase()]=1;});
-  names=names.filter(function(n){if(have[n.toLowerCase()])return false;have[n.toLowerCase()]=1;return true;});
-  if(!names.length)return flash("anote","Already on the list.",1);
-  try{var b=S.db.batch();names.forEach(function(n){b.set(gRef("slots/"+randId(12)),{name:n,claimedBy:null,ready:false,at:Date.now()});});await b.commit();
-    var inp=$("#an");if(inp)inp.value="";T("add_names");flash("anote","Added.");}catch(e){flash("anote","Couldn't add. Check your connection.",1);}
-}
-async function removeSlot(sid){
-  var s=S.slots[sid];if(!s)return;
-  try{var b=S.db.batch();if(s.claimedBy)b.delete(gRef("members/"+s.claimedBy));
-    ["matches","santas","wishlists"].forEach(function(c){b.delete(gRef(c+"/"+sid));});b.delete(gRef("slots/"+sid));
-    var ex=(S.cfgDraft.exclusions||[]).filter(function(p){return p.split("|").indexOf(sid)<0;});
-    if(ex.length!==(S.cfgDraft.exclusions||[]).length){S.cfgDraft.exclusions=ex;b.update(gRef(),{exclusions:ex});}
-    await b.commit();}catch(e){flash("dnote","Couldn't remove. Check your connection.",1);}
-}
-async function resetSlot(sid){
-  var s=S.slots[sid];if(!s||!s.claimedBy)return;
-  try{var b=S.db.batch();b.delete(gRef("members/"+s.claimedBy));b.update(gRef("slots/"+sid),{claimedBy:null,ready:false});await b.commit();}catch(e){}
-}
+function parseInvite(s){var m=String(s||"").match(/#j=([A-Za-z0-9]{20})\.([A-Za-z0-9]{24})/);return m?{gid:m[1],k:m[2]}:null;}
 async function saveWish(){
-  var w=S.wishDraft;
-  try{await gRef("wishlists/"+S.me).set({items:w.items.map(function(x){return String(x).slice(0,160);}),loves:w.loves.slice(0,200),sizes:w.sizes.slice(0,120),avoid:w.avoid.slice(0,200),address:ships()?w.address.slice(0,300):"",at:Date.now()});
-    T("save_wish");flash("wnote","Saved. Only your Santa can see it.");}catch(e){flash("wnote","Couldn't save. Check your connection.",1);}
+  S.st.wish=JSON.parse(JSON.stringify(S.wishDraft));save();T("save_wish");
+  flash("wnote",S.wk?"Saved. Your Santa sees the update.":"Saved.");
+  if(S.wk&&S.gid){try{var box=await symEnc(S.wk,S.st.wish);await gRef("wishlists/"+S.uid).set({drawId:cfg().drawId,iv:box.iv,c:box.c,ts:S.st.ts||0});}catch(e){flash("wnote","Saved on your phone. It'll reach your Santa when you're online.");}}
+  else publishWish();
 }
-async function saveCfg(){
-  var c=S.cfgDraft,b=String(c.budget||"").replace(/[^0-9.]/g,"").slice(0,8);
+async function saveCfg(extra){
+  var c=Object.assign({},S.cfgDraft,extra||{});
+  var b=String(c.budget||"").replace(/[^0-9.]/g,"").slice(0,8);
   var up={title:(c.title||"Secret Santa").slice(0,60),budget:b,currency:c.currency,date:c.date||"",time:c.time||"",mode:c.mode,shipBy:c.shipBy||"",place:(c.place||"").slice(0,100),theme:(c.theme||"").slice(0,100),notes:(c.notes||"").slice(0,400),exclusions:c.exclusions||[],noSwap:!!c.noSwap};
-  try{await gRef().update(up);S.cfgDirty=false;flash("cnote","Saved.");return true;}catch(e){flash("cnote","Couldn't save. Check your connection.",1);return false;}
+  try{await gRef().update(up);S.cfgDirty=false;flash("cnote","Saved.");return true;}catch(e){flash("cnote","Couldn't save. Check your connection.");return false;}
 }
 function shuffle(a){for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1)),t=a[i];a[i]=a[j];a[j]=t;}return a;}
 function solve(ids,ex,noSwap){
@@ -307,70 +294,63 @@ function solve(ids,ex,noSwap){
   return null;
 }
 async function doDraw(){
-  var ids=Object.keys(S.slots),ex={};
-  if(ids.length<3)return flash("dnote","Add at least 3 names.",1);
+  var ids=Object.keys(S.members),ex={};
   (S.cfgDraft.exclusions||[]).forEach(function(p){var a=p.split("|");ex[a[0]+"|"+a[1]]=1;ex[a[1]+"|"+a[0]]=1;});
   var res=solve(ids,ex,S.cfgDraft.noSwap);
-  if(!res)return flash("dnote","No draw works with these exclusions. Remove one and try again.",1);
-  flash("dnote","Drawing…");
+  if(!res)return flash("dnote","No draw works with these exclusions. Remove one and try again.");
+  flash("dnote","Drawing and sealing names…");
   var drawId=randId(16);
   try{
-    if(S.cfgDirty)await saveCfg();
-    var b=S.db.batch();
-    ids.forEach(function(g){b.set(gRef("matches/"+g),{to:res[g],drawId:drawId});b.set(gRef("santas/"+res[g]),{from:g,drawId:drawId});});
-    await b.commit();
-    await gRef().update({status:"drawn",drawId:drawId,drawnAt:Date.now(),drawnSlots:ids.slice().sort().join(",")});
-    res=null;T("draw");S.tab="group";render(true);
-  }catch(e){flash("dnote","The draw didn't finish. Tap Draw again.",1);}
-}
-function drawMine(){
-  var names=slotIds().filter(function(i){return i!==S.me;}).map(nameOf),n=0;
-  S.rolling=true;render(true);
-  var el=$("#roll"),iv=setInterval(function(){if(el)el.textContent=names[n++%names.length]||"";},90);
-  setTimeout(function(){clearInterval(iv);S.rolling=false;var g=myGroup(S.gid);if(g){g.seen=cfg().drawId;save();}T("draw_mine");render(true);},matchMedia("(prefers-reduced-motion: reduce)").matches?50:1800);
+    var old=Object.keys(S.reveal);for(var i=0;i<old.length;i++)await gRef("reveal/"+old[i]).delete();
+    for(var j=0;j<ids.length;j++){var g=ids[j],r=res[g],k=randKey();
+      await gRef("pairs/"+g).set({drawId:drawId,s:await seal(S.members[g].pub,{to:r,k:k})});
+      await gRef("wishkeys/"+r).set({drawId:drawId,s:await seal(S.members[r].pub,{k:k})});}
+    await saveCfg();
+    await gRef().update({status:"drawn",drawId:drawId,drawnAt:Date.now()});
+    res=null;T("draw");S.tab="giftee";render(true);
+  }catch(e){flash("dnote","The draw didn't finish. Tap Draw again.");}
 }
 async function delGroup(){
-  var gid=S.gid,ids=Object.keys(S.slots);
-  try{
-    for(var i=0;i<ids.length;i++){var b=S.db.batch();["matches","santas","wishlists"].forEach(function(c){b.delete(gRef(c+"/"+ids[i]));});await b.commit();}
+  var gid=S.gid,cols=["members","pairs","wishkeys","wishlists","reveal"];
+  try{for(var i=0;i<cols.length;i++){if(cols[i]==="members")continue;var q=await gCol(cols[i]).get();for(var j=0;j<q.docs.length;j++)await q.docs[j].ref.delete();}
     var mq=await gCol("members").get();for(var m=0;m<mq.docs.length;m++)if(mq.docs[m].id!==S.uid)await mq.docs[m].ref.delete();
-    for(var j=0;j<ids.length;j++)await gRef("slots/"+ids[j]).delete();
-    await gRef("members/"+S.uid).delete().catch(function(){});
-    await gRef().delete();
-  }catch(e){return flash("dnote","Couldn't delete. Check your connection.",1);}
+    await gRef().delete();await gRef("members/"+S.uid).delete().catch(function(){});}
+  catch(e){return flash("dnote","Couldn't delete. Check your connection.");}
   closeGroup();S.st.groups=S.st.groups.filter(function(x){return x.id!==gid;});save();T("delete_group");render(true);
 }
+async function leave(){
+  var gid=S.gid;
+  try{await gRef("wishlists/"+S.uid).delete().catch(function(){});await gRef("members/"+S.uid).delete();}catch(e){return;}
+  closeGroup();S.st.groups=S.st.groups.filter(function(x){return x.id!==gid;});save();render(true);
+}
 function armed(b,text){if(b.dataset.sure)return true;b.dataset.sure="1";b.textContent=text;return false;}
-function parseInvite(s){var m=String(s||"").match(/#j=([A-Za-z0-9]{20})\.([A-Za-z0-9]{24})/);return m?{gid:m[1],k:m[2]}:null;}
 
 /* ---------- events ---------- */
 document.addEventListener("click",async function(e){
   var b=e.target.closest("button,input[type=checkbox]");if(!b||!$("#app").contains(b))return;
-  if(b.dataset.tab){S.tab=b.dataset.tab;T("tab_"+S.tab);return render(true);}
-  if(b.dataset.open)return openGroup(b.dataset.open);
-  if(b.dataset.pick)return pick(b.dataset.pick);
-  if(b.id==="ready"){try{await gRef("slots/"+S.me).update({ready:b.checked});}catch(x){}return;}
+  if(b.dataset.tab){S.tab=b.dataset.tab;if(S.tab==="wish")S.wishDraft=JSON.parse(JSON.stringify(S.st.wish));T("tab_"+S.tab);return render(true);}
+  if(b.dataset.open){S.wishDraft=JSON.parse(JSON.stringify(S.st.wish));return openGroup(b.dataset.open);}
+  if(b.id==="ready"){try{await gRef("members/"+S.uid).update({ready:b.checked,at:Date.now()});}catch(x){}return;}
   if(b.id==="noswap"){S.cfgDraft.noSwap=b.checked;S.cfgDirty=true;return saveCfg();}
   if(b.dataset.unex){S.cfgDraft.exclusions=S.cfgDraft.exclusions.filter(function(p){return p!==b.dataset.unex;});await saveCfg();return render(true);}
-  if(b.dataset.rm){if(!armed(b,"Tap to remove"))return;return removeSlot(b.dataset.rm);}
-  if(b.dataset.reset){if(!armed(b,"Tap to reset"))return;return resetSlot(b.dataset.reset);}
+  if(b.dataset.rm){if(!armed(b,"Tap to remove"))return;try{await gRef("members/"+b.dataset.rm).delete();}catch(x){}return;}
   switch(b.dataset.a){
     case "home":closeGroup();history.replaceState(null,"",location.pathname);return render(true);
     case "create":return create();
-    case "paste":{var inv=parseInvite($("#il").value);if(!inv)return flash("inote","That doesn't look like a Secret Santa invite link.",1);return openGroup(inv.gid,inv.k);}
-    case "addNames":return addNames();
+    case "join":return join();
+    case "paste":{var inv=parseInvite($("#il").value);if(!inv)return flash("inote","That doesn't look like a Secret Santa invite link.");return openGroup(inv.gid,inv.k);}
     case "saveWish":return saveWish();
     case "saveCfg":return saveCfg();
-    case "addEx":{var a=$("#ea").value,c=$("#eb").value;if(a===c)return flash("enote","Pick two different people.",1);
+    case "addEx":{var a=$("#ea").value,c=$("#eb").value;if(a===c)return flash("enote","Pick two different people.");
       if(S.cfgDraft.exclusions.indexOf(a+"|"+c)<0&&S.cfgDraft.exclusions.indexOf(c+"|"+a)<0)S.cfgDraft.exclusions.push(a+"|"+c);await saveCfg();return render(true);}
     case "draw":return doDraw();
-    case "redo":if(!armed(b,"Tap again: everyone draws a new name"))return;return doDraw();
-    case "drawMine":return drawMine();
+    case "redo":if(!armed(b,"Tap again: everyone gets a new name"))return;return doDraw();
     case "reveal":try{await gRef().update({status:"revealed"});T("reveal");}catch(x){}return;
-    case "hide":try{await gRef().update({status:"drawn"});}catch(x){}return;
+    case "hide":try{await gRef().update({status:"drawn"});var ks=Object.keys(S.reveal);for(var i=0;i<ks.length;i++)await gRef("reveal/"+ks[i]).delete();}catch(x){}return;
     case "delete":if(!armed(b,"Tap again to delete for everyone"))return;return delGroup();
+    case "leave":if(!armed(b,"Tap again to leave"))return;return leave();
     case "copy":try{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied.");}catch(x){flash("gnote","Press and hold the link to copy it.");}return;
-    case "share":try{if(navigator.share)await navigator.share({title:cfg().title||"Secret Santa",text:"Join our Secret Santa: tap your name and draw!",url:inviteLink()});else{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied. Paste it in your group chat.");}}catch(x){}return;
+    case "share":try{if(navigator.share)await navigator.share({title:cfg().title||"Secret Santa",text:"Join our Secret Santa:",url:inviteLink()});else{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied. Paste it in your group chat.");}}catch(x){}return;
     case "signout":closeGroup();return signOut();
   }
 });
@@ -389,23 +369,20 @@ function kvPut(k,v){return idb("readwrite",function(st){return st.put(v,k);}).ca
 function kvDel(k){return idb("readwrite",function(st){return st.delete(k);}).catch(function(){});}
 function authPw(email,pin){return "pxsanta1:"+pin+":"+email.trim().toLowerCase();}
 var AUTHMSG={"auth/invalid-email":"That email doesn't look right.","auth/too-many-requests":"Too many tries. Wait a few minutes and try again.","auth/network-request-failed":"No connection. Check your internet and try again."};
-function gate(html){$("#app").hidden=true;var g=$("#gate");g.hidden=false;g.innerHTML='<div class="card">'+html+"</div>";var f=g.querySelector("input");if(f)try{f.focus();}catch(e){}}
+function gate(html){$("#app").hidden=true;var g=$("#gate");g.hidden=false;g.innerHTML='<div class="card"><h2>Secret Santa</h2>'+html+"</div>";var f=g.querySelector("input");if(f)try{f.focus();}catch(e){}}
 function gateSignIn(email,msg,withPw){
-  var p=S.pending;
-  gate("<h2>"+(p?"Hi "+esc(p.name)+"!":"Secret Santa")+'</h2><p class="mut">'+(p?"Sign in with your email and a 4-digit PIN to draw your name. First time? Just pick any PIN.":"Type your email and pick a 4-digit PIN. Use the same email and PIN next time, on any phone.")+"</p>"+
+  gate('<p class="mut">Type your email and pick a 4-digit PIN. Use the same email and PIN next time, on any phone.</p>'+
     '<label for="ge">Email</label><input id="ge" type="email" autocomplete="username" autocapitalize="off" inputmode="email" value="'+esc(email||"")+'">'+
     '<label for="gp">4-digit PIN</label><input id="gp" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="current-password">'+
     (withPw?'<label for="gw">Your Pixora password</label><input id="gw" type="password" autocomplete="current-password"><p class="small mut">Only needed once on this phone.</p>':"")+
-    '<button class="btn" id="gGo">Continue</button><p class="note" id="gErr" style="color:var(--bad)">'+esc(msg||"")+"</p>"+
-    (p?'<button class="btn ghost" id="gBack">Not '+esc(p.name)+"? Go back</button>":""));
+    '<button class="btn red" id="gGo">Continue</button><p class="note" id="gErr" style="color:var(--bad)">'+esc(msg||"")+"</p>");
   $("#gGo").onclick=signIn;$("#gate").onkeydown=function(e){if(e.key==="Enter")signIn();};
-  if(p)$("#gBack").onclick=function(){S.pending=null;showApp();render(true);};
 }
 function gateUnlock(msg,fresh){
-  gate('<h2>Welcome back</h2><p class="mut">Signed in as '+esc(S.email)+". Type your 4-digit PIN.</p>"+
+  gate('<p class="mut">Signed in as '+esc(S.email)+'. Type your 4-digit PIN to open it on this phone.</p>'+
     '<label for="gp">4-digit PIN</label><input id="gp" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="current-password">'+
-    '<button class="btn" id="gGo">Open</button><p class="note" id="gErr" style="color:var(--bad)">'+esc(msg||"")+"</p>"+
-    (fresh?'<button class="btn ghost" id="gFresh">Start fresh with this PIN</button><p class="small mut">Your list of exchanges resets. Open your invite links again; your names, draws and wishlists stay.</p>':"")+
+    '<button class="btn red" id="gGo">Open</button><p class="note" id="gErr" style="color:var(--bad)">'+esc(msg||"")+"</p>"+
+    (fresh?'<button class="btn ghost" id="gFresh">Start fresh with this PIN</button><p class="small mut">Your wishlist resets and you\'ll need to open your invite links again. If names were already drawn, ask the organizer to redo the draw.</p>':"")+
     '<button class="btn ghost" id="gOut">Use a different email</button>');
   $("#gGo").onclick=function(){unlock($("#gp").value);};$("#gate").onkeydown=function(e){if(e.key==="Enter")unlock($("#gp").value);};
   $("#gOut").onclick=signOut;if(fresh)$("#gFresh").onclick=function(){unlock($("#gp").value,true);};
@@ -437,45 +414,44 @@ async function unlock(pin,fresh){
       try{st=clean(await aesDec(key,d));}catch(e){return gateUnlock("That PIN doesn't match the one you picked the first time.",true);}}
     else{salt=b64(crypto.getRandomValues(new Uint8Array(16)));key=await pinKey(pin,salt);st=clean({});}
     S.key=key;S.salt=salt;await kvPut("key:"+S.uid,{key:key,salt:salt});
-    if(!snap.exists||fresh){S.st=st;save();await push();}
-    start(st);
+    await start(st,!snap.exists||fresh);
   }catch(e){gateUnlock("No connection. Check your internet and try again.");}
 }
-async function signOut(){if(S.uid)await kvDel("key:"+S.uid);S.key=null;S.st=null;S.uid=null;S.pending=null;try{await firebase.auth().signOut();}catch(e){}gateSignIn(S.email||"");}
+async function signOut(){if(S.uid)await kvDel("key:"+S.uid);S.key=null;S.st=null;S.uid=null;try{await firebase.auth().signOut();}catch(e){}gateSignIn(S.email||"");}
 
 /* ---------- start ---------- */
-function showApp(){$("#gate").hidden=true;$("#gate").innerHTML="";$("#app").hidden=false;}
-function start(state){
-  S.st=state;showApp();T("open_app");
+async function start(state,isNew){
+  S.st=state;
+  if(!S.st.priv||!S.st.pub){var k=await genKeys();S.st.priv=k.priv;S.st.pub=k.pub;isNew=true;}
+  if(isNew){save();await push();}
+  privKey=null;S.wishDraft=JSON.parse(JSON.stringify(S.st.wish));
+  $("#gate").hidden=true;$("#gate").innerHTML="";$("#app").hidden=false;T("open_app");
   S.db.doc("apps/santa/users/"+S.uid).onSnapshot(async function(sn){
     if(!sn.exists||sn.metadata.hasPendingWrites)return;var d=sn.data();if((d.ts||0)<=(S.st.ts||0)||d.salt!==S.salt)return;
-    try{S.st=clean(await aesDec(S.key,d));if(!S.gid)render();}catch(e){}
+    try{var ns=clean(await aesDec(S.key,d));if(ns.priv!==S.st.priv)privKey=null;S.st=ns;if(!$("#view").contains(document.activeElement))render();}catch(e){}
   },function(){});
-  if(S.pending&&S.gid===S.pending.gid&&S.loaded){afterSlots();return render(true);}
-  if(S.pending){var p=S.pending;return openGroup(p.gid,S.k);}
-  if(S.invite){var inv=S.invite;S.invite=null;return openGroup(inv.gid,inv.k);}
+  var inv=parseInvite(location.hash);
+  if(inv){history.replaceState(null,"",location.pathname);return openGroup(inv.gid,inv.k);}
   render(true);
 }
 function boot(){
   if(!window.isSecureContext||!window.crypto||!crypto.subtle){gate("<p>Open this from its https address in a current browser.</p>");return;}
   firebase.initializeApp(window.PIXORA_CLOUD);S.db=firebase.firestore();
   if(window.PIXORA_EMULATOR){S.db.useEmulator("127.0.0.1",PIXORA_EMULATOR.db);firebase.auth().useEmulator("http://127.0.0.1:"+PIXORA_EMULATOR.auth,{disableWarnings:true});}
-  if(window.PixoraUsage)PixoraUsage.init("santa","2.0.0",function(){return S.uid?S.db:null;});
-  S.invite=parseInvite(location.hash);if(S.invite)history.replaceState(null,"",location.pathname);
+  if(window.PixoraUsage)PixoraUsage.init("santa","1.1.0",function(){return S.uid?S.db:null;});
   var first=true;
   firebase.auth().onAuthStateChanged(async function(u){
     if(!first)return;first=false;
-    if(!u){if(S.invite){showApp();var inv=S.invite;S.invite=null;return openGroup(inv.gid,inv.k);}return gateSignIn("");}
+    if(!u)return gateSignIn("");
     S.uid=u.uid;S.email=u.email;
     var saved=await kvGet("key:"+u.uid);
     if(saved&&saved.key){S.key=saved.key;S.salt=saved.salt;
       try{var sn=await S.db.doc("apps/santa/users/"+u.uid).get();
-        if(sn.exists&&sn.data().salt===saved.salt)return start(clean(await aesDec(saved.key,sn.data())));}catch(e){}}
+        if(sn.exists&&sn.data().salt===saved.salt){return start(clean(await aesDec(saved.key,sn.data())),false);}}catch(e){}}
     gateUnlock();
   });
   if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(function(){});
 }
 boot();
-addEventListener("hashchange",function(){var inv=parseInvite(location.hash);if(!inv)return;history.replaceState(null,"",location.pathname);
-  if(S.st||!S.uid){showApp();openGroup(inv.gid,inv.k);}else S.invite=inv;});
+addEventListener("hashchange",function(){var inv=parseInvite(location.hash);if(inv&&S.st){history.replaceState(null,"",location.pathname);S.wishDraft=JSON.parse(JSON.stringify(S.st.wish));openGroup(inv.gid,inv.k);}});
 })();
