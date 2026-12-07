@@ -96,9 +96,9 @@ function vHome(){
 function vPick(){
   var ids=slotIds();
   var rows=ids.map(function(sid){var s=S.slots[sid],taken=!!s.claimedBy;
-    return '<button class="grp'+(taken?" off":"")+'" '+(taken?"disabled":'data-pick="'+esc(sid)+'"')+'><span>'+esc(s.name)+"</span><span>"+(taken?'<span class="pill">Joined</span>':"›")+"</span></button>";}).join("");
-  return '<div class="card"><h2>Who are you?</h2>'+(ids.length?'<p class="mut">Tap your name. Then sign in with your email and a 4-digit PIN.</p>'+rows:'<p class="mut">The organizer hasn\'t added names yet. Check back soon.</p>')+
-  '<div class="note" id="pnote"></div></div>'+
+    return '<button class="grp'+(taken?" joined":"")+'" data-pick="'+esc(sid)+'"><span>'+esc(s.name)+"</span><span>"+(taken?'<span class="pill ok">Joined</span> ›':"›")+"</span></button>";}).join("");
+  return '<div class="card"><h2>Who are you?</h2>'+(ids.length?'<p class="mut">Tap your name. Then sign in with your email and a 4-digit PIN. Joined before? Tap your name again to get back in.</p>'+rows:'<p class="mut">The organizer hasn\'t added names yet. Check back soon.</p>')+
+  '<div class="note" id="pnote" style="color:var(--bad)">'+esc(S.pickMsg||"")+'</div>'+(S.uid?"":'<button class="btn ghost" data-a="signin">Already joined? Sign in</button>')+'</div>'+
   (cfg().notes||money()||cfg().date?'<div class="card"><h2>The plan</h2><p>'+esc([money()&&"Budget "+money(),cfg().date&&fmtDay(cfg().date),cfg().place].filter(Boolean).join(" · "))+"</p>"+(cfg().notes?"<p>"+esc(cfg().notes)+"</p>":"")+"</div>":"")+foot();
 }
 function confetti(){var c=["#e2b13c","#cf4a3f","#4f7fd6","#1f8a4c","#e48173"],o="",i;
@@ -209,7 +209,7 @@ function render(force){
 
 /* ---------- live data for one exchange ---------- */
 function unsubAll(){S.subs.forEach(function(u){try{u();}catch(e){}});S.subs=[];Object.keys(S.sub2).forEach(function(k){try{S.sub2[k]();}catch(e){}});S.sub2={};}
-function closeGroup(){unsubAll();retries={};S.gid=null;S.k=null;S.g=null;S.slots={};S.me=null;S.match=null;S.matchLoaded=false;S.giftWish=null;S.myWish=null;S.wishDraft=null;S.allMatches={};
+function closeGroup(){unsubAll();S.pickMsg="";retries={};S.gid=null;S.k=null;S.g=null;S.slots={};S.me=null;S.match=null;S.matchLoaded=false;S.giftWish=null;S.myWish=null;S.wishDraft=null;S.allMatches={};
   S.loaded=false;S.err="";S.cfgDraft=null;S.cfgDirty=false;S.rolling=false;}
 function draftCfg(){var g=S.g||{};return {ideas:String(g.ideas||3),title:g.title||"",budget:g.budget||"",currency:g.currency||"CAD",date:g.date||"",time:g.time||"",mode:g.mode||"person",shipBy:g.shipBy||"",place:g.place||"",theme:g.theme||"",notes:g.notes||"",exclusions:(g.exclusions||[]).slice(),noSwap:g.noSwap!==false};}
 function sub(key,make){if(S.sub2[key])return;S.sub2[key]=make();}
@@ -241,6 +241,7 @@ function afterSlots(){
   if(me!==S.me){S.me=me;drop("match");drop("mywish");drop("gift");S.match=null;S.matchLoaded=false;S.giftWish=null;S.wishDraft=null;}
   if(S.me&&!myGroup(S.gid)&&S.k){S.st.groups.unshift({id:S.gid,k:S.k,title:cfg().title||"",seen:""});save();}
   if(!S.me){if(S.pending&&S.pending.gid===S.gid){var p=S.pending;S.pending=null;claim(p.sid);}return;}
+  if(S.pending&&S.pending.gid===S.gid)S.pending=null;
   var gid=S.gid,me2=S.me;
   sub("mywish",function(){return gRef("wishlists/"+me2).onSnapshot(function(s){if(S.gid!==gid)return;S.myWish=s.exists?wishFrom(s.data()):null;if(!S.wishDraft)S.wishDraft=S.myWish||blankWish();render();},function(){if(retry("mywish",gid))return;if(!S.wishDraft){S.wishDraft=blankWish();render();}});});
   if(status()!=="open"&&cfg().drawId)sub("match",function(){return gRef("matches/"+me2).onSnapshot(function(s){
@@ -268,14 +269,17 @@ async function create(){
 }
 async function claim(sid){
   var s=S.slots[sid];if(!s)return;
-  if(s.claimedBy&&s.claimedBy!==S.uid){flash("pnote",s.name+" was already picked. If that's you, ask the organizer to reset it.",1);return;}
+  if(s.claimedBy&&s.claimedBy!==S.uid){S.pickMsg=s.name+" is signed in with a different email. If that's you, sign out below and use the email you joined with, or ask the organizer to reset it.";return render(true);}
   if(!S.k){S.err="Open the invite link from the organizer to join.";return render(true);}
   try{var b=S.db.batch();b.update(gRef("slots/"+sid),{claimedBy:S.uid});b.set(gRef("members/"+S.uid),{slot:sid,t:S.k,at:Date.now()});await b.commit();T("join_group");}
-  catch(e){render(true);flash("pnote","Couldn't pick that name. It may have just been taken, or the link is old.",1);}
+  catch(e){S.pickMsg="Couldn't pick that name. It may have just been taken, or the link is old.";render(true);}
 }
 function pick(sid){
-  if(S.uid)return claim(sid);
-  S.pending={gid:S.gid,sid:sid,name:nameOf(sid)};gateSignIn("");
+  var s=S.slots[sid];if(!s)return;S.pickMsg="";
+  if(S.uid){
+    return claim(sid);
+  }
+  S.pending={gid:S.gid,sid:sid,name:nameOf(sid),back:!!s.claimedBy};gateSignIn("");
 }
 async function addNames(){
   var raw=$("#an").value,names=raw.split(/[,\n]/).map(function(x){return x.trim().slice(0,40);}).filter(Boolean);
@@ -386,7 +390,8 @@ document.addEventListener("click",async function(e){
     case "delete":if(!armed(b,"Tap again to delete for everyone"))return;return delGroup();
     case "copy":try{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied.");}catch(x){flash("gnote","Press and hold the link to copy it.");}return;
     case "share":try{if(navigator.share)await navigator.share({title:cfg().title||"Secret Santa",text:"Join our Secret Santa: tap your name and draw!",url:inviteLink()});else{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied. Paste it in your group chat.");}}catch(x){}return;
-    case "signout":closeGroup();return signOut();
+    case "signin":S.pending=null;return gateSignIn("");
+    case "signout":var keep=S.gid&&!S.me?{gid:S.gid,k:S.k}:null;closeGroup();await signOut();if(keep){showApp();openGroup(keep.gid,keep.k);}return;
   }
 });
 document.addEventListener("input",function(e){
@@ -407,14 +412,14 @@ var AUTHMSG={"auth/invalid-email":"That email doesn't look right.","auth/too-man
 function gate(html){$("#app").hidden=true;var g=$("#gate");g.hidden=false;g.innerHTML='<div class="card">'+html+"</div>";var f=g.querySelector("input");if(f)try{f.focus();}catch(e){}}
 function gateSignIn(email,msg,withPw){
   var p=S.pending;
-  gate("<h2>"+(p?"Hi "+esc(p.name)+"!":"Secret Santa")+'</h2><p class="mut">'+(p?"Sign in with your email and a 4-digit PIN to draw your name. First time? Just pick any PIN.":"Type your email and pick a 4-digit PIN. Use the same email and PIN next time, on any phone.")+"</p>"+
+  gate("<h2>"+(p?(p.back?"Welcome back, ":"Hi ")+esc(p.name)+"!":"Secret Santa")+'</h2><p class="mut">'+(p?(p.back?"Sign in with the email and PIN you used before.":"Sign in with your email and a 4-digit PIN to draw your name. First time? Just pick any PIN."):"Type your email and your 4-digit PIN. First time? Just pick any PIN.")+"</p>"+
     '<label for="ge">Email</label><input id="ge" type="email" autocomplete="username" autocapitalize="off" inputmode="email" value="'+esc(email||"")+'">'+
     '<label for="gp">4-digit PIN</label><input id="gp" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="current-password">'+
     (withPw?'<label for="gw">Your Pixora password</label><input id="gw" type="password" autocomplete="current-password"><p class="small mut">Only needed once on this phone.</p>':"")+
     '<button class="btn" id="gGo">Continue</button><p class="note" id="gErr" style="color:var(--bad)">'+esc(msg||"")+"</p>"+
-    (p?'<button class="btn ghost" id="gBack">Not '+esc(p.name)+"? Go back</button>":""));
+    (p?'<button class="btn ghost" id="gBack">Not '+esc(p.name)+"? Go back</button>":S.gid?'<button class="btn ghost" id="gBack">Back to the names</button>':""));
   $("#gGo").onclick=signIn;$("#gate").onkeydown=function(e){if(e.key==="Enter")signIn();};
-  if(p)$("#gBack").onclick=function(){S.pending=null;showApp();render(true);};
+  if(p||S.gid)$("#gBack").onclick=function(){S.pending=null;showApp();render(true);};
 }
 function gateUnlock(msg,fresh){
   gate('<h2>Welcome back</h2><p class="mut">Signed in as '+esc(S.email)+". Type your 4-digit PIN.</p>"+
@@ -469,6 +474,7 @@ function start(state){
   if(S.pending&&S.gid===S.pending.gid&&S.loaded){afterSlots();return render(true);}
   if(S.pending){var p=S.pending;return openGroup(p.gid,S.k);}
   if(S.invite){var inv=S.invite;S.invite=null;return openGroup(inv.gid,inv.k);}
+  if(S.gid&&S.loaded){afterSlots();return render(true);}
   render(true);
 }
 function boot(){
