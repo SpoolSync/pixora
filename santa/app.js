@@ -55,9 +55,14 @@ function gRef(p){return S.db.doc("apps/santa/groups/"+S.gid+(p?"/"+p:""));}
 function gCol(c){return S.db.collection("apps/santa/groups/"+S.gid+"/"+c);}
 function drawnSet(){return Object.keys(S.slots).sort().join(",");}
 function staleDraw(){return status()!=="open"&&cfg().drawnSlots&&cfg().drawnSlots!==drawnSet();}
-function blankWish(){return {items:["","","","",""],loves:"",sizes:"",avoid:"",address:""};}
+var ABOUT=[["colors","Favourite colours","Navy, forest green"],["hobbies","Hobbies and interests","Baking, hiking, board games"],["snacks","Favourite snacks or drinks","Dark chocolate, chai"],["brands","Shops or brands I like","Indigo, Lululemon, Uniqlo"]];
+var SIZES=[["top","Top","M"],["bottom","Bottom / waist","32"],["shoe","Shoe","9"]];
+function nIdeas(){var n=parseInt(cfg().ideas,10);return n>=1&&n<=5?n:3;}
+function blankWish(){return {items:["","","","",""],about:{colors:"",hobbies:"",snacks:"",brands:""},sizes:{top:"",bottom:"",shoe:""},avoid:"",address:""};}
 function wishFrom(d){var w=blankWish();if(!d)return w;var it=Array.isArray(d.items)?d.items:[];w.items=[0,1,2,3,4].map(function(i){return str(it[i],160);});
-  ["loves","sizes","avoid","address"].forEach(function(k){w[k]=str(d[k],300);});return w;}
+  if(d.loves&&typeof d.loves==="object")ABOUT.forEach(function(a){w.about[a[0]]=str(d.loves[a[0]],200);});else w.about.hobbies=str(d.loves,200);
+  if(d.sizes&&typeof d.sizes==="object")SIZES.forEach(function(a){w.sizes[a[0]]=str(d.sizes[a[0]],30);});else w.sizes.top=str(d.sizes,30);
+  w.avoid=str(d.avoid,300);w.address=str(d.address,300);return w;}
 
 /* ---------- header ---------- */
 function header(){
@@ -111,10 +116,14 @@ function vGiftee(){
     '<button class="btn" data-a="drawMine">Draw a name</button></div>';
   var to=S.match.to,w=S.giftWish,wl;
   if(!w)wl='<p class="mut">'+esc(nameOf(to))+" hasn't filled in a wishlist yet. Check back later.</p>";
-  else{var items=w.items.filter(function(x){return x&&x.trim();});
-    wl=(items.length?'<ul class="wl">'+items.map(function(i){return "<li>"+esc(i)+"</li>";}).join("")+"</ul>":'<p class="mut">No gift ideas listed yet.</p>')+
-      (w.loves?"<p><b>Loves:</b> "+esc(w.loves)+"</p>":"")+(w.sizes?"<p><b>Sizes:</b> "+esc(w.sizes)+"</p>":"")+
-      (w.avoid?"<p><b>Please avoid:</b> "+esc(w.avoid)+"</p>":"")+(ships()&&w.address?"<p><b>Ship to:</b><br>"+esc(w.address).replace(/\n/g,"<br>")+"</p>":"");}
+  else{var items=w.items.slice(0,nIdeas()).filter(function(x){return x&&x.trim();});
+    var rows=ABOUT.filter(function(a){return w.about[a[0]];}).map(function(a){return "<li><span>"+a[1]+"</span><b>"+esc(w.about[a[0]])+"</b></li>";});
+    var sz=SIZES.filter(function(a){return w.sizes[a[0]];}).map(function(a){return a[1]+" "+w.sizes[a[0]];});
+    if(sz.length)rows.push("<li><span>Sizes</span><b>"+esc(sz.join(" · "))+"</b></li>");
+    if(w.avoid)rows.push('<li class="avoid"><span>Allergies or please avoid</span><b>'+esc(w.avoid)+"</b></li>");
+    if(ships()&&w.address)rows.push("<li><span>Ship to</span><b>"+esc(w.address).replace(/\n/g,"<br>")+"</b></li>");
+    wl='<h3 class="sh">Gift ideas</h3>'+(items.length?'<ul class="wl">'+items.map(function(i){return "<li>"+esc(i)+"</li>";}).join("")+"</ul>":'<p class="mut">No gift ideas listed yet.</p>')+
+      (rows.length?'<h3 class="sh">About '+esc(nameOf(to))+'</h3><ul class="about">'+rows.join("")+"</ul>":"");}
   var by=cfg().mode==="ship"&&cfg().shipBy?cfg().shipBy:cfg().date,ready=!!(S.slots[S.me]&&S.slots[S.me].ready);
   return '<div class="drawn">'+confetti()+'<div class="k">My drawn name</div><div class="box"><div class="nm">'+esc(nameOf(to))+'</div></div><div class="sub">'+esc([money()&&"Spend about "+money(),by&&"by "+fmtDay(by)].filter(Boolean).join(" · "))+"</div></div>"+
     (cfg().theme?'<div class="card"><b>Theme:</b> '+esc(cfg().theme)+"</div>":"")+
@@ -123,12 +132,15 @@ function vGiftee(){
     '<p class="small mut">Keep this screen to yourself. Nobody else can see who you drew.</p>';
 }
 function vWish(){
-  var w=S.wishDraft||blankWish();
+  var w=S.wishDraft||blankWish(),n=nIdeas();
+  var inp=function(id,key,lab,ph,val,max){return '<label for="'+id+'">'+lab+'</label><input id="'+id+'" data-w="'+key+'" value="'+esc(val)+'" maxlength="'+max+'" placeholder="'+esc(ph)+'">';};
   return '<div class="card"><h2>My wishlist</h2><p class="mut">Only the person who draws your name can see this.</p>'+
-  w.items.map(function(v,i){return '<label for="wi'+i+'">Gift idea '+(i+1)+'</label><input id="wi'+i+'" data-w="items.'+i+'" value="'+esc(v)+'" maxlength="160"'+(i===0?' placeholder="A cozy wool scarf in navy"':"")+">";}).join("")+
-  '<label for="wl">Things I love</label><input id="wl" data-w="loves" value="'+esc(w.loves)+'" maxlength="200" placeholder="Coffee, board games, anything matcha">'+
-  '<label for="ws">My sizes</label><input id="ws" data-w="sizes" value="'+esc(w.sizes)+'" maxlength="120" placeholder="Shirt M, shoe 9">'+
-  '<label for="wa">Please avoid</label><input id="wa" data-w="avoid" value="'+esc(w.avoid)+'" maxlength="200" placeholder="Candles, mugs">'+
+  '<h3 class="sh">Gift ideas</h3><p class="small mut">Up to '+n+(n===1?" idea":" ideas")+". Add a link if you like.</p>"+
+  w.items.slice(0,n).map(function(v,i){return inp("wi"+i,"items."+i,"Idea "+(i+1),i===0?"A cozy wool scarf in navy":"",v,160);}).join("")+
+  '<h3 class="sh">About me</h3>'+
+  ABOUT.map(function(a){return inp("wa_"+a[0],"about."+a[0],a[1],a[2],w.about[a[0]],200);}).join("")+
+  '<label>My sizes</label><div class="row3">'+SIZES.map(function(a){return '<div><label for="wz_'+a[0]+'" class="sub">'+a[1]+'</label><input id="wz_'+a[0]+'" data-w="sizes.'+a[0]+'" value="'+esc(w.sizes[a[0]])+'" maxlength="30" placeholder="'+a[2]+'"></div>';}).join("")+"</div>"+
+  inp("wav","avoid","Allergies or things to avoid","Nuts (allergy), candles, mugs",w.avoid,300)+
   (ships()?'<label for="wad">Shipping address</label><textarea id="wad" data-w="address" maxlength="300">'+esc(w.address)+"</textarea>":"")+
   '<button class="btn" data-a="saveWish">Save wishlist</button><div class="note" id="wnote"></div></div>';
 }
@@ -160,6 +172,7 @@ function vSetup(){
     '<label class="chk"><input type="checkbox" id="noswap"'+(c.noSwap?" checked":"")+"> Avoid two people drawing each other</label></div>";
   var details='<div class="card"><h2>3. Event details</h2>'+
     f("ct","title","Event name",'maxlength="60"')+
+    '<label for="ci">Gift ideas each person can add</label><select id="ci" data-c="ideas">'+[1,2,3,4,5].map(function(x){return '<option value="'+x+'"'+(+c.ideas===x?" selected":"")+">"+x+(x===3?" (default)":"")+"</option>";}).join("")+"</select>"+
     '<div class="row"><div>'+f("cb","budget","Budget per gift",'inputmode="decimal" maxlength="8" placeholder="40"')+'</div><div><label for="cc">Currency</label><select id="cc" data-c="currency">'+["CAD","USD","INR","GBP","EUR"].map(function(x){return "<option"+(c.currency===x?" selected":"")+">"+x+"</option>";}).join("")+"</select></div></div>"+
     '<div class="row"><div>'+f("cd","date","Exchange date",'type="date"')+"</div><div>"+f("ctm","time","Time",'type="time"')+"</div></div>"+
     '<label for="cm">How are gifts exchanged?</label><select id="cm" data-c="mode">'+[["person","Everyone in person"],["ship","Everyone ships gifts"],["both","Mix of in person and shipping"]].map(function(o){return '<option value="'+o[0]+'"'+(c.mode===o[0]?" selected":"")+">"+o[1]+"</option>";}).join("")+"</select>"+
@@ -198,7 +211,7 @@ function render(force){
 function unsubAll(){S.subs.forEach(function(u){try{u();}catch(e){}});S.subs=[];Object.keys(S.sub2).forEach(function(k){try{S.sub2[k]();}catch(e){}});S.sub2={};}
 function closeGroup(){unsubAll();retries={};S.gid=null;S.k=null;S.g=null;S.slots={};S.me=null;S.match=null;S.matchLoaded=false;S.giftWish=null;S.myWish=null;S.wishDraft=null;S.allMatches={};
   S.loaded=false;S.err="";S.cfgDraft=null;S.cfgDirty=false;S.rolling=false;}
-function draftCfg(){var g=S.g||{};return {title:g.title||"",budget:g.budget||"",currency:g.currency||"CAD",date:g.date||"",time:g.time||"",mode:g.mode||"person",shipBy:g.shipBy||"",place:g.place||"",theme:g.theme||"",notes:g.notes||"",exclusions:(g.exclusions||[]).slice(),noSwap:g.noSwap!==false};}
+function draftCfg(){var g=S.g||{};return {ideas:String(g.ideas||3),title:g.title||"",budget:g.budget||"",currency:g.currency||"CAD",date:g.date||"",time:g.time||"",mode:g.mode||"person",shipBy:g.shipBy||"",place:g.place||"",theme:g.theme||"",notes:g.notes||"",exclusions:(g.exclusions||[]).slice(),noSwap:g.noSwap!==false};}
 function sub(key,make){if(S.sub2[key])return;S.sub2[key]=make();}
 var retries={};
 function retry(key,gid){drop(key);retries[key]=(retries[key]||0)+1;if(retries[key]>6)return false;setTimeout(function(){if(S.gid===gid)afterSlots();},1200*retries[key]);return true;}
@@ -244,7 +257,7 @@ async function create(){
   flash("hnote","Creating…");
   try{
     var gid=randId(20),k=randId(24),jh=await sha(k),sid=randId(12),db=S.db,base="apps/santa/groups/"+gid;
-    await db.doc(base).set({owner:S.uid,jh:jh,title:t.slice(0,60),currency:"CAD",mode:"person",status:"open",exclusions:[],noSwap:true,at:Date.now()});
+    await db.doc(base).set({owner:S.uid,jh:jh,title:t.slice(0,60),currency:"CAD",mode:"person",ideas:3,status:"open",exclusions:[],noSwap:true,at:Date.now()});
     var b=db.batch();
     b.set(db.doc(base+"/slots/"+sid),{name:n.slice(0,40),claimedBy:S.uid,ready:false,at:Date.now()});
     b.set(db.doc(base+"/members/"+S.uid),{slot:sid,t:k,at:Date.now()});
@@ -286,13 +299,15 @@ async function resetSlot(sid){
   try{var b=S.db.batch();b.delete(gRef("members/"+s.claimedBy));b.update(gRef("slots/"+sid),{claimedBy:null,ready:false});await b.commit();}catch(e){}
 }
 async function saveWish(){
-  var w=S.wishDraft;
-  try{await gRef("wishlists/"+S.me).set({items:w.items.map(function(x){return String(x).slice(0,160);}),loves:w.loves.slice(0,200),sizes:w.sizes.slice(0,120),avoid:w.avoid.slice(0,200),address:ships()?w.address.slice(0,300):"",at:Date.now()});
+  var w=S.wishDraft,n=nIdeas(),lv={},sz={};
+  ABOUT.forEach(function(a){lv[a[0]]=String(w.about[a[0]]||"").slice(0,200);});
+  SIZES.forEach(function(a){sz[a[0]]=String(w.sizes[a[0]]||"").slice(0,30);});
+  try{await gRef("wishlists/"+S.me).set({items:w.items.slice(0,n).map(function(x){return String(x).slice(0,160);}),loves:lv,sizes:sz,avoid:String(w.avoid||"").slice(0,300),address:ships()?String(w.address||"").slice(0,300):"",at:Date.now()});
     T("save_wish");flash("wnote","Saved. Only your Santa can see it.");}catch(e){flash("wnote","Couldn't save. Check your connection.",1);}
 }
 async function saveCfg(){
   var c=S.cfgDraft,b=String(c.budget||"").replace(/[^0-9.]/g,"").slice(0,8);
-  var up={title:(c.title||"Secret Santa").slice(0,60),budget:b,currency:c.currency,date:c.date||"",time:c.time||"",mode:c.mode,shipBy:c.shipBy||"",place:(c.place||"").slice(0,100),theme:(c.theme||"").slice(0,100),notes:(c.notes||"").slice(0,400),exclusions:c.exclusions||[],noSwap:!!c.noSwap};
+  var up={ideas:Math.min(5,Math.max(1,parseInt(c.ideas,10)||3)),title:(c.title||"Secret Santa").slice(0,60),budget:b,currency:c.currency,date:c.date||"",time:c.time||"",mode:c.mode,shipBy:c.shipBy||"",place:(c.place||"").slice(0,100),theme:(c.theme||"").slice(0,100),notes:(c.notes||"").slice(0,400),exclusions:c.exclusions||[],noSwap:!!c.noSwap};
   try{await gRef().update(up);S.cfgDirty=false;flash("cnote","Saved.");return true;}catch(e){flash("cnote","Couldn't save. Check your connection.",1);return false;}
 }
 function shuffle(a){for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1)),t=a[i];a[i]=a[j];a[j]=t;}return a;}
@@ -376,7 +391,7 @@ document.addEventListener("click",async function(e){
 });
 document.addEventListener("input",function(e){
   var t=e.target;
-  if(t.dataset.w&&S.wishDraft){var p=t.dataset.w.split(".");if(p[1]!=null)S.wishDraft.items[+p[1]]=t.value;else S.wishDraft[p[0]]=t.value;}
+  if(t.dataset.w&&S.wishDraft){var p=t.dataset.w.split(".");if(p[0]==="items")S.wishDraft.items[+p[1]]=t.value;else if(p[1]!=null)S.wishDraft[p[0]][p[1]]=t.value;else S.wishDraft[p[0]]=t.value;}
   if(t.dataset.c&&S.cfgDraft){S.cfgDraft[t.dataset.c]=t.value;S.cfgDirty=true;if(t.dataset.c==="mode")render(true);}
 });
 document.addEventListener("focusout",function(){setTimeout(function(){if(!$("#view").contains(document.activeElement))render();},0);});
