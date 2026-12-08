@@ -222,8 +222,16 @@ function vGroup(){
   if(st==="revealed")rev='<div class="card"><h2>The big reveal</h2><ul class="people">'+ids.map(function(g){var m=S.allMatches[g];return "<li><span>"+esc(nameOf(g))+" → "+(m?esc(nameOf(m.to)):"…")+"</span></li>";}).join("")+"</ul></div>";
   var mode={person:"In person",ship:"Shipping gifts",both:"In person + shipping"}[cfg().mode]||"";
   return rev+'<div class="card"><h2>'+ids.length+" in the group</h2>"+(st!=="open"?'<p class="mut">'+rdy+" of "+ids.length+" have their gift.</p>":"")+
-  '<ul class="people">'+ids.map(function(i){var s=S.slots[i];return "<li><span>"+esc(s.name)+(i===S.me?" (you)":"")+"</span>"+
-    (!s.claimedBy?'<span class="pill">Not joined yet</span>':st!=="open"?'<span class="pill'+(s.ready?" ok":"")+'">'+(s.ready?"Ready":"Shopping")+"</span>":'<span class="pill ok">Joined</span>')+"</li>";}).join("")+"</ul></div>"+
+  '<ul class="people">'+ids.map(function(i){var s=S.slots[i];
+    var base=!s.claimedBy?'<span class="pill">Not joined yet</span>':st!=="open"?'<span class="pill'+(s.ready?" ok":"")+'">'+(s.ready?"Ready":"Shopping")+"</span>":'<span class="pill ok">Joined</span>';
+    if(!isOwner())return "<li><span>"+esc(s.name)+(i===S.me?" (you)":"")+"</span>"+base+"</li>";
+    var stt=S.statusAll[i],nd=S.nudgesAll[i];
+    var wl=!s.claimedBy?"":stt&&stt.wished?'<span class="pill ok">Wishlist ✓</span>':stt?'<span class="pill warnp">No wishlist yet</span>':'<span class="pill">Wishlist unknown</span>';
+    var canNudge=s.claimedBy&&i!==S.me&&!(stt&&stt.wished),recent=nd&&Date.now()-nd.at<3600000;
+    return '<li class="pp"><span class="pn"><b>'+esc(s.name)+(i===S.me?" (you)":"")+"</b>"+base+wl+(nd&&canNudge?'<span class="small mut">Nudged '+esc(ago(nd.at))+"</span>":"")+"</span>"+
+      (canNudge?'<span class="pb"><button class="x nudgex" data-nudge="'+esc(i)+'"'+(recent?" disabled":"")+">"+(recent?"Nudged":"Nudge")+"</button></span>":"")+"</li>";}).join("")+"</ul>"+
+  (isOwner()?(ids.some(function(i){return S.slots[i].claimedBy&&!S.statusAll[i];})?'<p class="small mut">Only you see the wishlist status. "Wishlist unknown" turns into ✓ or "No wishlist yet" the next time that person opens the app.</p>':'<p class="small mut">Only you see the wishlist status.</p>')+
+    (st!=="open"&&S.k?'<button class="btn ghost" data-a="copyNudge">Copy a reminder for the group chat</button><div class="note" id="cnnote"></div>':"")+'<div class="note" id="anote2"></div>':"")+"</div>"+
   inviteCard()+
   '<div class="card"><h2>The plan</h2><p>'+esc([mode,money()&&"Budget "+money(),cfg().date&&fmtDay(cfg().date)+(cfg().time?" at "+cfg().time:""),cfg().place].filter(Boolean).join(" · ")||"Waiting on the organizer.")+"</p>"+
   (cfg().mode!=="person"&&cfg().shipBy?"<p><b>Ship by:</b> "+esc(fmtDay(cfg().shipBy))+"</p>":"")+(cfg().theme?"<p><b>Theme:</b> "+esc(cfg().theme)+"</p>":"")+(cfg().notes?"<p>"+esc(cfg().notes)+"</p>":"")+"</div>"+foot();
@@ -234,14 +242,8 @@ function vSetup(){
   var ex=(c.exclusions||[]).map(function(p){return p.split("|");}).filter(function(p){return S.slots[p[0]]&&S.slots[p[1]];});
   var f=function(id,key,lab,attrs){return '<label for="'+id+'">'+lab+'</label><input id="'+id+'" data-c="'+key+'" value="'+esc(c[key])+'" '+(attrs||"")+">";};
   var people='<div class="card"><h2>1. Who\'s in?</h2><p class="mut small">Add everyone\'s name, including yours. Friends pick their name from this list when they open your link.</p><ul class="people">'+
-    ids.map(function(i){var s=S.slots[i],stt=S.statusAll[i],nd=S.nudgesAll[i];
-      var wl=!s.claimedBy?'<span class="pill">Not joined yet</span>':stt&&stt.wished?'<span class="pill ok">Wishlist ✓</span>':stt?'<span class="pill warnp">No wishlist yet</span>':'<span class="pill">Wishlist unknown</span>';
-      var canNudge=s.claimedBy&&i!==S.me&&!(stt&&stt.wished),recent=nd&&Date.now()-nd.at<3600000;
-      return '<li class="pp"><span class="pn"><b>'+esc(s.name)+(i===S.me?" (you)":"")+"</b>"+wl+(nd&&canNudge?'<span class="small mut">Nudged '+esc(ago(nd.at))+"</span>":"")+'</span><span class="pb">'+
-      (canNudge?'<button class="x nudgex" data-nudge="'+esc(i)+'"'+(recent?" disabled":"")+">"+(recent?"Nudged":"Nudge")+"</button> ":"")+
+    ids.map(function(i){var s=S.slots[i];return "<li><span>"+esc(s.name)+(i===S.me?" (you)":"")+' <span class="small mut">'+(s.claimedBy?"joined":"not joined yet")+"</span></span><span>"+
       (s.claimedBy&&i!==S.me?'<button class="x" data-reset="'+esc(i)+'">Reset</button> ':"")+(i!==S.me?'<button class="x" data-rm="'+esc(i)+'">Remove</button>':"")+"</span></li>";}).join("")+"</ul>"+
-    (ids.some(function(i){return S.slots[i].claimedBy&&!S.statusAll[i];})?'<p class="small mut">"Wishlist unknown" turns into ✓ or "No wishlist yet" the next time that person opens the app.</p>':"")+
-    (status()!=="open"&&S.k?'<button class="btn ghost" data-a="copyNudge">Copy a reminder for the group chat</button><div class="note" id="cnnote"></div>':"")+
     '<label for="an">Add names</label><input id="an" maxlength="200" placeholder="Savetha, Ravi, Mimmi"><p class="small mut">Add one, or several separated by commas.</p><button class="btn ghost" data-a="addNames">Add</button><div class="note" id="anote"></div></div>';
   var excl='<div class="card"><h2>2. Who can\'t draw whom</h2><p class="mut small">Couples, roommates, siblings: they\'ll never draw each other.</p><ul class="people">'+
     (ex.map(function(p){return "<li><span>"+esc(nameOf(p[0]))+" ↔ "+esc(nameOf(p[1]))+'</span><button class="x" data-unex="'+esc(p.join("|"))+'">Remove</button></li>';}).join("")||'<li class="mut">No exclusions.</li>')+"</ul>"+
@@ -499,7 +501,7 @@ document.addEventListener("click",async function(e){
   if(b.id==="ready"){try{await gRef("slots/"+S.me).update({ready:b.checked});}catch(x){}return;}
   if(b.id==="noswap"){S.cfgDraft.noSwap=b.checked;S.cfgDirty=true;return saveCfg();}
   if(b.dataset.unex){S.cfgDraft.exclusions=S.cfgDraft.exclusions.filter(function(p){return p!==b.dataset.unex;});await saveCfg();return render(true);}
-  if(b.dataset.nudge){b.disabled=true;return nudge(b.dataset.nudge,"organizer","anote");}
+  if(b.dataset.nudge){b.disabled=true;return nudge(b.dataset.nudge,"organizer","anote2");}
   if(b.dataset.rm){if(!armed(b,"Tap to remove"))return;return removeSlot(b.dataset.rm);}
   if(b.dataset.reset){if(!armed(b,"Tap to reset"))return;return resetSlot(b.dataset.reset);}
   switch(b.dataset.a){
