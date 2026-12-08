@@ -115,6 +115,16 @@ ul.chat li p{margin:2px 0 0;overflow-wrap:anywhere}
 .pb{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
 .x.nudgex{color:var(--blue)}
 .x:disabled{opacity:.5}
+.note:empty{min-height:0;margin:0}
+ul.plist{list-style:none;padding:0;margin:4px 0 0}
+ul.plist li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
+ul.plist li:last-child{border:0}
+.pw b{display:block;font-size:17px;line-height:1.25;overflow-wrap:anywhere}
+.meta{display:block;font-size:13px;font-weight:600;color:var(--muted);margin-top:2px}
+.meta i{font-style:normal}.meta i.g{color:var(--pine)}.meta i.r{color:var(--red)}
+.nbtn{min-height:36px;padding:0 16px;border-radius:18px;border:0;background:#e3ecff;color:var(--blue);font-weight:700;font-size:15px;cursor:pointer;white-space:nowrap}
+.nbtn:disabled{background:var(--soft);color:var(--muted)}
+@media (prefers-color-scheme:dark){.nbtn{background:#2d3d6b}}
 ul.wl{padding:0;margin:10px 0;list-style:none}
 ul.wl li{background:var(--soft);border-radius:12px;padding:12px 14px;margin:8px 0;font-weight:600}
 .people{list-style:none;padding:0;margin:0}
@@ -161,6 +171,6 @@ ul.wl li{background:var(--soft);border-radius:12px;padding:12px 14px;margin:8px 
 <script src="../firebase-firestore-compat.js"></script>
 <script src="../cloud.js"></script>
 <script src="../pixora-usage.js"></script>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

@@ -222,15 +222,16 @@ function vGroup(){
   if(st==="revealed")rev='<div class="card"><h2>The big reveal</h2><ul class="people">'+ids.map(function(g){var m=S.allMatches[g];return "<li><span>"+esc(nameOf(g))+" → "+(m?esc(nameOf(m.to)):"…")+"</span></li>";}).join("")+"</ul></div>";
   var mode={person:"In person",ship:"Shipping gifts",both:"In person + shipping"}[cfg().mode]||"";
   return rev+'<div class="card"><h2>'+ids.length+" in the group</h2>"+(st!=="open"?'<p class="mut">'+rdy+" of "+ids.length+" have their gift.</p>":"")+
-  '<ul class="people">'+ids.map(function(i){var s=S.slots[i];
-    var base=!s.claimedBy?'<span class="pill">Not joined yet</span>':st!=="open"?'<span class="pill'+(s.ready?" ok":"")+'">'+(s.ready?"Ready":"Shopping")+"</span>":'<span class="pill ok">Joined</span>';
-    if(!isOwner())return "<li><span>"+esc(s.name)+(i===S.me?" (you)":"")+"</span>"+base+"</li>";
-    var stt=S.statusAll[i],nd=S.nudgesAll[i];
-    var wl=!s.claimedBy?"":stt&&stt.wished?'<span class="pill ok">Wishlist ✓</span>':stt?'<span class="pill warnp">No wishlist yet</span>':'<span class="pill">Wishlist unknown</span>';
-    var canNudge=s.claimedBy&&i!==S.me&&!(stt&&stt.wished),recent=nd&&Date.now()-nd.at<3600000;
-    return '<li class="pp"><span class="pn"><b>'+esc(s.name)+(i===S.me?" (you)":"")+"</b>"+base+wl+(nd&&canNudge?'<span class="small mut">Nudged '+esc(ago(nd.at))+"</span>":"")+"</span>"+
-      (canNudge?'<span class="pb"><button class="x nudgex" data-nudge="'+esc(i)+'"'+(recent?" disabled":"")+">"+(recent?"Nudged":"Nudge")+"</button></span>":"")+"</li>";}).join("")+"</ul>"+
-  (isOwner()?(ids.some(function(i){return S.slots[i].claimedBy&&!S.statusAll[i];})?'<p class="small mut">Only you see the wishlist status. "Wishlist unknown" turns into ✓ or "No wishlist yet" the next time that person opens the app.</p>':'<p class="small mut">Only you see the wishlist status.</p>')+
+  '<ul class="plist">'+ids.map(function(i){var s=S.slots[i],m=[];
+    if(!s.claimedBy)m.push("Not joined yet");else if(st==="open")m.push('<i class="g">Joined</i>');else m.push(s.ready?'<i class="g">Ready</i>':"Shopping");
+    var btn="";
+    if(isOwner()&&s.claimedBy){var stt=S.statusAll[i],nd=S.nudgesAll[i];
+      m.push(stt&&stt.wished?'<i class="g">Wishlist ✓</i>':stt?'<i class="r">No wishlist</i>':"Wishlist not checked");
+      var canNudge=i!==S.me&&!(stt&&stt.wished),recent=nd&&Date.now()-nd.at<3600000;
+      if(nd&&canNudge)m.push("nudged "+esc(ago(nd.at)));
+      if(canNudge)btn='<button class="nbtn" data-nudge="'+esc(i)+'"'+(recent?" disabled":"")+">"+(recent?"Nudged":"Nudge")+"</button>";}
+    return '<li><span class="pw"><b>'+esc(s.name)+(i===S.me?" (you)":"")+'</b><span class="meta">'+m.join(" · ")+"</span></span>"+btn+"</li>";}).join("")+"</ul>"+
+  (isOwner()?(ids.some(function(i){return S.slots[i].claimedBy&&!S.statusAll[i];})?'<p class="small mut">Only you see the wishlist status. "Not checked" updates the next time that person opens the app.</p>':'<p class="small mut">Only you see the wishlist status.</p>')+
     (st!=="open"&&S.k?'<button class="btn ghost" data-a="copyNudge">Copy a reminder for the group chat</button><div class="note" id="cnnote"></div>':"")+'<div class="note" id="anote2"></div>':"")+"</div>"+
   inviteCard()+
   '<div class="card"><h2>The plan</h2><p>'+esc([mode,money()&&"Budget "+money(),cfg().date&&fmtDay(cfg().date)+(cfg().time?" at "+cfg().time:""),cfg().place].filter(Boolean).join(" · ")||"Waiting on the organizer.")+"</p>"+
