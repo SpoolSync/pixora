@@ -61,7 +61,12 @@ function nIdeas(){var n=parseInt(cfg().ideas,10);return n>=1&&n<=5?n:3;}
 function okImg(v){return typeof v==="string"&&v.indexOf("data:image/jpeg;base64,")===0&&/^[A-Za-z0-9+\/=]+$/.test(v.slice(23));}
 function myQa(list){var d=cfg().drawId;return list.filter(function(m){return m.d===d;});}
 function newest(list,by){var t=0;list.forEach(function(m){if(m.by===by&&m.at>t)t=m.at;});return t;}
-function dotIn(){var g=myGroup(S.gid);return !!g&&newest(myQa(S.qaIn),"santa")>(g.qin||0);}
+function hasWish(w){if(!w)return false;return w.items.some(function(x){return x&&x.trim();})||ABOUT.some(function(a){return (w.about[a[0]]||"").trim();})||SIZES.some(function(a){return (w.sizes[a[0]]||"").trim();})||!!(w.avoid||"").trim();}
+function nudgeDue(){var n=S.nudge;return !!n&&n.at>0&&(!hasWish(S.myWish)||(S.myWishAt||0)<n.at);}
+function nudgeBox(withBtn){if(!nudgeDue())return "";var org=S.nudge.by==="organizer";
+  return '<div class="card nudge"><h2>'+(org?"The organizer asked for your wishlist":"Your Secret Santa is waiting for your wishlist!")+'</h2><p>'+(org?"Add a few gift ideas and a bit about you so your Santa knows what to get you.":"Add a few gift ideas and a bit about you so they know what to get you.")+"</p>"+(withBtn?'<button class="btn" data-tab="wish">Fill in my wishlist</button>':"")+"</div>";}
+function ago(t){var m=Math.round((Date.now()-t)/60000);return m<1?"just now":m<60?m+" min ago":m<1440?Math.round(m/60)+" h ago":fmtWhen(t);}
+function dotIn(){var g=myGroup(S.gid);return nudgeDue()||(!!g&&newest(myQa(S.qaIn),"santa")>(g.qin||0));}
 function dotOut(){var g=myGroup(S.gid);return !!g&&newest(myQa(S.qaOut),"giftee")>(g.qout||0);}
 function markRead(key,list,by){var g=myGroup(S.gid);if(!g)return;var t=newest(myQa(list),by);if(t>(g[key]||0)){g[key]=t;save();}}
 function mySanta(){var r=null;Object.keys(S.allMatches).forEach(function(g){if(S.allMatches[g].to===S.me)r=g;});return r;}
@@ -151,7 +156,9 @@ function vGiftee(){
   if(!seen)return '<div class="drawn">'+'<div class="k">Your turn</div><div class="box"><div class="nm">?</div></div><div class="sub">Tap below to draw the name of the person you\'ll buy a gift for.</div>'+
     '<button class="btn" data-a="drawMine">Draw a name</button></div>';
   var to=S.match.to,w=S.giftWish,wl;
-  if(!w)wl='<p class="mut">'+esc(nameOf(to))+" hasn't filled in a wishlist yet. Check back later.</p>";
+  var gn=S.giftNudge,recent=gn&&gn.by==="santa"&&Date.now()-gn.at<3600000;
+  var nudgeBtn=hasWish(w)?"":'<button class="btn ghost" data-a="nudgeGift"'+(recent?" disabled":"")+">"+(recent?"Nudged "+esc(ago(gn.at)):"Nudge "+esc(nameOf(to)))+'</button><p class="small mut">'+esc(nameOf(to))+" sees a reminder next time they open the app. They won't know it's you.</p><div class=\"note\" id=\"gnnote\"></div>";
+  if(!w)wl='<p class="mut">'+esc(nameOf(to))+" hasn't filled in a wishlist yet.</p>"+nudgeBtn;
   else{var items=w.items.slice(0,nIdeas()).filter(function(x){return x&&x.trim();});
     var rows=ABOUT.filter(function(a){return w.about[a[0]];}).map(function(a){return "<li><span>"+a[1]+"</span><b>"+esc(w.about[a[0]])+"</b></li>";});
     var sz=SIZES.filter(function(a){return w.sizes[a[0]];}).map(function(a){return a[1]+" "+w.sizes[a[0]];});
@@ -159,9 +166,9 @@ function vGiftee(){
     if(w.avoid)rows.push('<li class="avoid"><span>Allergies or please avoid</span><b>'+esc(w.avoid)+"</b></li>");
     if(ships()&&w.address)rows.push("<li><span>Ship to</span><b>"+esc(w.address).replace(/\n/g,"<br>")+"</b></li>");
     wl='<h3 class="sh">Gift ideas</h3>'+(items.length?'<ul class="wl">'+items.map(function(i){return "<li>"+esc(i)+"</li>";}).join("")+"</ul>":'<p class="mut">No gift ideas listed yet.</p>')+
-      (rows.length?'<h3 class="sh">About '+esc(nameOf(to))+'</h3><ul class="about">'+rows.join("")+"</ul>":"");}
+      (rows.length?'<h3 class="sh">About '+esc(nameOf(to))+'</h3><ul class="about">'+rows.join("")+"</ul>":"")+nudgeBtn;}
   var by=cfg().mode==="ship"&&cfg().shipBy?cfg().shipBy:cfg().date,ready=!!(S.slots[S.me]&&S.slots[S.me].ready);
-  return '<div class="drawn">'+confetti()+'<div class="k">My drawn name</div><div class="box"><div class="nm">'+esc(nameOf(to))+'</div></div><div class="sub">'+esc([money()&&"Spend about "+money(),by&&"by "+fmtDay(by)].filter(Boolean).join(" · "))+"</div></div>"+
+  return nudgeBox(true)+'<div class="drawn">'+confetti()+'<div class="k">My drawn name</div><div class="box"><div class="nm">'+esc(nameOf(to))+'</div></div><div class="sub">'+esc([money()&&"Spend about "+money(),by&&"by "+fmtDay(by)].filter(Boolean).join(" · "))+"</div></div>"+
     (cfg().theme?'<div class="card"><b>Theme:</b> '+esc(cfg().theme)+"</div>":"")+
     '<div class="card"><h2>'+esc(nameOf(to))+"'s wishlist</h2>"+wl+
     '<label class="chk"><input type="checkbox" id="ready"'+(ready?" checked":"")+"> I've got the gift</label><p class=\"small mut\">The group only sees that you're ready, never what you bought or for whom.</p></div>"+
@@ -196,9 +203,9 @@ function vQs(){
     (l.length?thread(S.qaIn,"giftee","Your Santa")+'<label for="qr" class="sr">Your reply</label><textarea id="qr" maxlength="300" placeholder="Type your reply"></textarea><button class="btn" data-a="reply">Send reply</button><div class="note" id="rnote"></div>':'<p class="mut">No questions yet.</p>')+"</div>";
 }
 function vWish(){
-  var w=S.wishDraft||blankWish(),n=nIdeas();
+  var w=S.wishDraft||blankWish(),n=nIdeas(),nb=nudgeBox(false);
   var inp=function(id,key,lab,ph,val,max){return '<label for="'+id+'">'+lab+'</label><input id="'+id+'" data-w="'+key+'" value="'+esc(val)+'" maxlength="'+max+'" placeholder="'+esc(ph)+'">';};
-  return '<div class="card"><h2>My wishlist</h2><p class="mut">Only the person who draws your name can see this.</p>'+
+  return nb+'<div class="card"><h2>My wishlist</h2><p class="mut">Only the person who draws your name can see this.</p>'+
   '<h3 class="sh">Gift ideas</h3><p class="small mut">Up to '+n+(n===1?" idea":" ideas")+". Add a link if you like.</p>"+
   w.items.slice(0,n).map(function(v,i){return inp("wi"+i,"items."+i,"Idea "+(i+1),i===0?"A cozy wool scarf in navy":"",v,160);}).join("")+
   '<h3 class="sh">About me</h3>'+
@@ -227,8 +234,14 @@ function vSetup(){
   var ex=(c.exclusions||[]).map(function(p){return p.split("|");}).filter(function(p){return S.slots[p[0]]&&S.slots[p[1]];});
   var f=function(id,key,lab,attrs){return '<label for="'+id+'">'+lab+'</label><input id="'+id+'" data-c="'+key+'" value="'+esc(c[key])+'" '+(attrs||"")+">";};
   var people='<div class="card"><h2>1. Who\'s in?</h2><p class="mut small">Add everyone\'s name, including yours. Friends pick their name from this list when they open your link.</p><ul class="people">'+
-    ids.map(function(i){var s=S.slots[i];return "<li><span>"+esc(s.name)+(i===S.me?" (you)":"")+' <span class="small mut">'+(s.claimedBy?"joined":"not joined yet")+"</span></span><span>"+
+    ids.map(function(i){var s=S.slots[i],stt=S.statusAll[i],nd=S.nudgesAll[i];
+      var wl=!s.claimedBy?'<span class="pill">Not joined yet</span>':stt&&stt.wished?'<span class="pill ok">Wishlist ✓</span>':stt?'<span class="pill warnp">No wishlist yet</span>':'<span class="pill">Wishlist unknown</span>';
+      var canNudge=s.claimedBy&&i!==S.me&&!(stt&&stt.wished),recent=nd&&Date.now()-nd.at<3600000;
+      return '<li class="pp"><span class="pn"><b>'+esc(s.name)+(i===S.me?" (you)":"")+"</b>"+wl+(nd&&canNudge?'<span class="small mut">Nudged '+esc(ago(nd.at))+"</span>":"")+'</span><span class="pb">'+
+      (canNudge?'<button class="x nudgex" data-nudge="'+esc(i)+'"'+(recent?" disabled":"")+">"+(recent?"Nudged":"Nudge")+"</button> ":"")+
       (s.claimedBy&&i!==S.me?'<button class="x" data-reset="'+esc(i)+'">Reset</button> ':"")+(i!==S.me?'<button class="x" data-rm="'+esc(i)+'">Remove</button>':"")+"</span></li>";}).join("")+"</ul>"+
+    (ids.some(function(i){return S.slots[i].claimedBy&&!S.statusAll[i];})?'<p class="small mut">"Wishlist unknown" turns into ✓ or "No wishlist yet" the next time that person opens the app.</p>':"")+
+    (status()!=="open"&&S.k?'<button class="btn ghost" data-a="copyNudge">Copy a reminder for the group chat</button><div class="note" id="cnnote"></div>':"")+
     '<label for="an">Add names</label><input id="an" maxlength="200" placeholder="Savetha, Ravi, Mimmi"><p class="small mut">Add one, or several separated by commas.</p><button class="btn ghost" data-a="addNames">Add</button><div class="note" id="anote"></div></div>';
   var excl='<div class="card"><h2>2. Who can\'t draw whom</h2><p class="mut small">Couples, roommates, siblings: they\'ll never draw each other.</p><ul class="people">'+
     (ex.map(function(p){return "<li><span>"+esc(nameOf(p[0]))+" ↔ "+esc(nameOf(p[1]))+'</span><button class="x" data-unex="'+esc(p.join("|"))+'">Remove</button></li>';}).join("")||'<li class="mut">No exclusions.</li>')+"</ul>"+
@@ -275,7 +288,7 @@ function render(force){
 
 /* ---------- live data for one exchange ---------- */
 function unsubAll(){S.subs.forEach(function(u){try{u();}catch(e){}});S.subs=[];Object.keys(S.sub2).forEach(function(k){try{S.sub2[k]();}catch(e){}});S.sub2={};}
-function closeGroup(){unsubAll();S.qaIn=[];S.qaOut=[];S.thanksMine=null;S.thanksIn=null;S.cover=null;S.home={};S.pickMsg="";retries={};S.gid=null;S.k=null;S.g=null;S.slots={};S.me=null;S.match=null;S.matchLoaded=false;S.giftWish=null;S.myWish=null;S.wishDraft=null;S.allMatches={};
+function closeGroup(){unsubAll();S.nudge=null;S.giftNudge=null;S.statusAll={};S.nudgesAll={};S.wishSent=null;S.myWishAt=0;S.qaIn=[];S.qaOut=[];S.thanksMine=null;S.thanksIn=null;S.cover=null;S.home={};S.pickMsg="";retries={};S.gid=null;S.k=null;S.g=null;S.slots={};S.me=null;S.match=null;S.matchLoaded=false;S.giftWish=null;S.myWish=null;S.wishDraft=null;S.allMatches={};
   S.loaded=false;S.err="";S.cfgDraft=null;S.cfgDirty=false;S.rolling=false;}
 function draftCfg(){var g=S.g||{};return {ideas:String(g.ideas||3),title:g.title||"",budget:g.budget||"",currency:g.currency||"CAD",date:g.date||"",time:g.time||"",mode:g.mode||"person",shipBy:g.shipBy||"",place:g.place||"",theme:g.theme||"",notes:g.notes||"",exclusions:(g.exclusions||[]).slice(),noSwap:g.noSwap!==false};}
 function sub(key,make){if(S.sub2[key])return;S.sub2[key]=make();}
@@ -310,7 +323,12 @@ function afterSlots(){
   if(!S.me){if(S.pending&&S.pending.gid===S.gid){var p=S.pending;S.pending=null;claim(p.sid);}return;}
   if(S.pending&&S.pending.gid===S.gid)S.pending=null;
   var gid=S.gid,me2=S.me;
-  sub("mywish",function(){return gRef("wishlists/"+me2).onSnapshot(function(s){if(S.gid!==gid)return;S.myWish=s.exists?wishFrom(s.data()):null;if(!S.wishDraft)S.wishDraft=S.myWish||blankWish();render();},function(){if(retry("mywish",gid))return;if(!S.wishDraft){S.wishDraft=blankWish();render();}});});
+  sub("mynudge",function(){return gRef("nudges/"+me2).onSnapshot(function(s){if(S.gid!==gid)return;S.nudge=s.exists?s.data():null;render();},function(){retry("mynudge",gid);});});
+  if(isOwner()){
+    sub("statusAll",function(){return gCol("status").onSnapshot(function(q){if(S.gid!==gid)return;var o={};q.docs.forEach(function(d){o[d.id]=d.data();});S.statusAll=o;render();},function(){retry("statusAll",gid);});});
+    sub("nudgesAll",function(){return gCol("nudges").onSnapshot(function(q){if(S.gid!==gid)return;var o={};q.docs.forEach(function(d){o[d.id]=d.data();});S.nudgesAll=o;render();},function(){retry("nudgesAll",gid);});});
+  }
+  sub("mywish",function(){return gRef("wishlists/"+me2).onSnapshot(function(s){if(S.gid!==gid)return;S.myWish=s.exists?wishFrom(s.data()):null;S.myWishAt=s.exists?(+s.data().at||0):0;syncWished(me2,gid);if(!S.wishDraft)S.wishDraft=S.myWish||blankWish();render();},function(){if(retry("mywish",gid))return;if(!S.wishDraft){S.wishDraft=blankWish();render();}});});
   if(status()!=="open"&&cfg().drawId)sub("match",function(){return gRef("matches/"+me2).onSnapshot(function(s){
     if(S.gid!==gid)return;var d=s.exists?s.data():null;S.match=d&&d.drawId===cfg().drawId?d:null;S.matchLoaded=true;
     if(S.match&&S.qaFor!==S.match.to)setTimeout(afterSlots,0);
@@ -318,7 +336,8 @@ function afterSlots(){
     retries.match=0;render();},function(){if(retry("match",gid))return;S.match=null;S.matchLoaded=true;render();});});
   if(status()!=="open"&&cfg().drawId){
     sub("qin",function(){return gCol("qa/"+me2+"/m").onSnapshot(function(q){if(S.gid!==gid)return;S.qaIn=q.docs.map(function(d){return d.data();});render();},function(){retry("qin",gid);});});
-    if(S.match){var to2=S.match.to;if(S.qaFor!==to2){drop("qout");drop("thx");S.qaFor=to2;S.qaOut=[];S.thanksIn=null;}
+    if(S.match){var to2=S.match.to;if(S.qaFor!==to2){drop("qout");drop("thx");drop("giftnudge");S.giftNudge=null;S.qaFor=to2;S.qaOut=[];S.thanksIn=null;}
+      sub("giftnudge",function(){return gRef("nudges/"+to2).onSnapshot(function(n){if(S.gid!==gid)return;S.giftNudge=n.exists?n.data():null;render();},function(){retry("giftnudge",gid);});});
       sub("qout",function(){return gCol("qa/"+to2+"/m").onSnapshot(function(q){if(S.gid!==gid)return;S.qaOut=q.docs.map(function(d){return d.data();});render();},function(){retry("qout",gid);});});
       if(status()==="revealed")sub("thx",function(){return gRef("thanks/"+to2).onSnapshot(function(t){if(S.gid!==gid)return;S.thanksIn=t.exists?t.data():null;render();},function(){retry("thx",gid);});});}
     if(status()==="revealed")sub("mythx",function(){return gRef("thanks/"+me2).onSnapshot(function(t){if(S.gid!==gid)return;S.thanksMine=t.exists?t.data():null;render();},function(){retry("mythx",gid);});});
@@ -376,6 +395,14 @@ async function removeSlot(sid){
 async function resetSlot(sid){
   var s=S.slots[sid];if(!s||!s.claimedBy)return;
   try{var b=S.db.batch();b.delete(gRef("members/"+s.claimedBy));b.update(gRef("slots/"+sid),{claimedBy:null,ready:false});await b.commit();}catch(e){}
+}
+function syncWished(me,gid){
+  var f=hasWish(S.myWish);if(S.wishSent===f)return;S.wishSent=f;
+  gRef("status/"+me).set({wished:f,at:Date.now()}).catch(function(){if(S.gid===gid)S.wishSent=null;});
+}
+async function nudge(sid,by,note){
+  try{await gRef("nudges/"+sid).set({by:by,at:Date.now()});T("nudge_"+by);flash(note,"Nudged. "+nameOf(sid)+" sees a reminder next time they open the app.");}
+  catch(e){flash(note,"Couldn't nudge. Check your connection.",1);}
 }
 async function saveWish(){
   var w=S.wishDraft,n=nIdeas(),lv={},sz={};
@@ -472,6 +499,7 @@ document.addEventListener("click",async function(e){
   if(b.id==="ready"){try{await gRef("slots/"+S.me).update({ready:b.checked});}catch(x){}return;}
   if(b.id==="noswap"){S.cfgDraft.noSwap=b.checked;S.cfgDirty=true;return saveCfg();}
   if(b.dataset.unex){S.cfgDraft.exclusions=S.cfgDraft.exclusions.filter(function(p){return p!==b.dataset.unex;});await saveCfg();return render(true);}
+  if(b.dataset.nudge){b.disabled=true;return nudge(b.dataset.nudge,"organizer","anote");}
   if(b.dataset.rm){if(!armed(b,"Tap to remove"))return;return removeSlot(b.dataset.rm);}
   if(b.dataset.reset){if(!armed(b,"Tap to reset"))return;return resetSlot(b.dataset.reset);}
   switch(b.dataset.a){
@@ -495,6 +523,9 @@ document.addEventListener("click",async function(e){
     case "ask":return S.match&&sendMsg(S.match.to,"santa","qa","qnote");
     case "reply":return sendMsg(S.me,"giftee","qr","rnote");
     case "thanks":return sendThanks();
+    case "nudgeGift":return S.match&&nudge(S.match.to,"santa","gnnote");
+    case "copyNudge":{var msg="Hi everyone! Please add your Secret Santa wishlist so your Santa knows what to get you: "+inviteLink();
+      try{await navigator.clipboard.writeText(msg);flash("cnnote","Copied. Paste it in your group chat.");}catch(x){flash("cnnote",msg);}return;}
     case "rmCover":if(!armed(b,"Tap again to remove"))return;try{await gRef("cover/img").delete();}catch(x){}return;
     case "signout":var keep=S.gid&&!S.me?{gid:S.gid,k:S.k}:null;closeGroup();await signOut();if(keep){showApp();openGroup(keep.gid,keep.k);}return;
   }

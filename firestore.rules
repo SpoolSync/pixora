@@ -431,6 +431,21 @@ service cloud.firestore {
           && request.resource.data.text is string && request.resource.data.text.size() <= 500;
         allow delete: if sClaimer(database, gid, sid) || sOwner(database, gid);
       }
+      // Whether someone has filled in their wishlist: only they and the organizer can see it.
+      match /status/{sid} {
+        allow read: if sOwner(database, gid) || sClaimer(database, gid, sid);
+        allow create, update: if sClaimer(database, gid, sid)
+          && request.resource.data.keys().hasOnly(['wished', 'at']) && request.resource.data.wished is bool;
+        allow delete: if sOwner(database, gid) || sClaimer(database, gid, sid);
+      }
+      // A reminder to fill in a wishlist, from the organizer or (anonymously) from that person's Santa.
+      match /nudges/{sid} {
+        allow read: if sClaimer(database, gid, sid) || sOwner(database, gid) || sSantaOf(database, gid, sid);
+        allow create, update: if request.resource.data.keys().hasOnly(['by', 'at'])
+          && ((request.resource.data.by == 'organizer' && sOwner(database, gid))
+              || (request.resource.data.by == 'santa' && sSantaOf(database, gid, sid)));
+        allow delete: if sOwner(database, gid) || sClaimer(database, gid, sid);
+      }
       // Banner photo chosen by the organizer (a small JPEG kept as text).
       match /cover/{doc} {
         allow read: if true;
