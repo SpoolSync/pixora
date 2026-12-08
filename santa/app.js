@@ -11,7 +11,7 @@ var $=function(s){return document.querySelector(s);};
 var esc=function(v){return String(v==null?"":v).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});};
 var S={st:null,uid:null,email:"",db:null,key:null,salt:null,invite:null,pending:null,
   gid:null,k:null,g:null,slots:{},me:null,match:null,matchLoaded:false,giftWish:null,myWish:null,wishDraft:null,allMatches:{},
-  tab:"giftee",cfgDraft:null,cfgDirty:false,loaded:false,err:"",subs:[],sub2:{},rolling:false};
+  qaIn:[],qaOut:[],thanksMine:null,thanksIn:null,cover:null,home:{},homeBusy:false,tab:"giftee",cfgDraft:null,cfgDirty:false,loaded:false,err:"",subs:[],sub2:{},rolling:false};
 function T(f){try{if(window.PixoraUsage)PixoraUsage.track(f);}catch(e){}}
 
 /* ---------- crypto for the private copy ---------- */
@@ -28,7 +28,7 @@ async function pinKey(pin,salt){var base=await crypto.subtle.importKey("raw",te.
 /* ---------- private copy ---------- */
 function str(v,n){return typeof v==="string"?v.slice(0,n):"";}
 function clean(s){s=s&&typeof s==="object"?s:{};
-  return {groups:(Array.isArray(s.groups)?s.groups:[]).filter(function(g){return g&&/^[A-Za-z0-9]{20}$/.test(g.id);}).map(function(g){return {id:g.id,k:str(g.k,40),title:str(g.title,60),seen:str(g.seen,40)};}).slice(0,30),ts:+s.ts||0};}
+  return {groups:(Array.isArray(s.groups)?s.groups:[]).filter(function(g){return g&&/^[A-Za-z0-9]{20}$/.test(g.id);}).map(function(g){return {id:g.id,k:str(g.k,40),title:str(g.title,60),seen:str(g.seen,40),qin:+g.qin||0,qout:+g.qout||0};}).slice(0,30),ts:+s.ts||0};}
 var saveT=null,saving=false,saveAgain=false;
 function save(){S.st.ts=Date.now();clearTimeout(saveT);saveT=setTimeout(push,400);}
 async function push(){
@@ -58,6 +58,14 @@ function staleDraw(){return status()!=="open"&&cfg().drawnSlots&&cfg().drawnSlot
 var ABOUT=[["colors","Favourite colours","Navy, forest green"],["hobbies","Hobbies and interests","Baking, hiking, board games"],["snacks","Favourite snacks or drinks","Dark chocolate, chai"],["brands","Shops or brands I like","Indigo, Lululemon, Uniqlo"]];
 var SIZES=[["top","Top","M"],["bottom","Bottom / waist","32"],["shoe","Shoe","9"]];
 function nIdeas(){var n=parseInt(cfg().ideas,10);return n>=1&&n<=5?n:3;}
+function okImg(v){return typeof v==="string"&&v.indexOf("data:image/jpeg;base64,")===0&&/^[A-Za-z0-9+\/=]+$/.test(v.slice(23));}
+function myQa(list){var d=cfg().drawId;return list.filter(function(m){return m.d===d;});}
+function newest(list,by){var t=0;list.forEach(function(m){if(m.by===by&&m.at>t)t=m.at;});return t;}
+function dotIn(){var g=myGroup(S.gid);return !!g&&newest(myQa(S.qaIn),"santa")>(g.qin||0);}
+function dotOut(){var g=myGroup(S.gid);return !!g&&newest(myQa(S.qaOut),"giftee")>(g.qout||0);}
+function markRead(key,list,by){var g=myGroup(S.gid);if(!g)return;var t=newest(myQa(list),by);if(t>(g[key]||0)){g[key]=t;save();}}
+function mySanta(){var r=null;Object.keys(S.allMatches).forEach(function(g){if(S.allMatches[g].to===S.me)r=g;});return r;}
+function fmtWhen(t){try{return new Date(t).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});}catch(e){return "";}}
 function blankWish(){return {items:["","","","",""],about:{colors:"",hobbies:"",snacks:"",brands:""},sizes:{top:"",bottom:"",shoe:""},avoid:"",address:""};}
 function wishFrom(d){var w=blankWish();if(!d)return w;var it=Array.isArray(d.items)?d.items:[];w.items=[0,1,2,3,4].map(function(i){return str(it[i],160);});
   if(d.loves&&typeof d.loves==="object")ABOUT.forEach(function(a){w.about[a[0]]=str(d.loves[a[0]],200);});else w.about.hobbies=str(d.loves,200);
@@ -78,20 +86,48 @@ function header(){
   if(!inGroup)f.push("Draw names, share wishlists, keep it secret");
   $("#facts").innerHTML=f.map(function(x){return "<span>"+esc(x)+"</span>";}).join("");
   var tabs=[];
-  if(inGroup&&S.me){tabs=[["giftee","Giftee"],["wish","Wishlist"],["group","Group"]];if(isOwner())tabs.push(["setup","Setup"]);}
-  $("#tabs").innerHTML=tabs.map(function(t){return '<button role="tab" data-tab="'+t[0]+'" aria-selected="'+(S.tab===t[0])+'">'+t[1]+"</button>";}).join("");
+  if(inGroup&&S.me){tabs=[["giftee","Giftee",dotOut()],["wish","Wishlist",dotIn()],["group","Group"]];if(isOwner())tabs.push(["setup","Setup"]);}
+  $("#tabs").innerHTML=tabs.map(function(t){return '<button role="tab" data-tab="'+t[0]+'" aria-selected="'+(S.tab===t[0])+'">'+t[1]+(t[2]&&S.tab!==t[0]?'<i class="dot" aria-label="new"></i>':"")+"</button>";}).join("");
+  var cv=$("#cover");if(cv){var show=inGroup&&okImg(S.cover);cv.hidden=!show;if(show&&cv.getAttribute("src")!==S.cover)cv.setAttribute("src",S.cover);}
 }
 
 /* ---------- views ---------- */
 function foot(){return S.uid?'<p class="foot">Signed in as '+esc(S.email||"")+' · <button data-a="signout">Sign out</button></p>':"";}
+var GIFTS_SVG='<svg class="bgifts" viewBox="0 0 360 74" aria-hidden="true"><g><rect x="6" y="34" width="78" height="40" rx="5" fill="#4f7fd6"/><rect x="38" y="34" width="14" height="40" fill="#e2b13c"/><circle cx="37" cy="22" r="10" fill="none" stroke="#e2b13c" stroke-width="7"/><circle cx="55" cy="22" r="10" fill="none" stroke="#e2b13c" stroke-width="7"/></g><g><rect x="76" y="40" width="74" height="34" rx="5" fill="#cf4a3f"/><rect x="106" y="40" width="13" height="34" fill="#e2b13c"/><circle cx="104" cy="28" r="9" fill="none" stroke="#e2b13c" stroke-width="6.5"/><circle cx="121" cy="28" r="9" fill="none" stroke="#e2b13c" stroke-width="6.5"/></g><g><rect x="142" y="38" width="70" height="36" rx="5" fill="#e48173"/><rect x="170" y="38" width="13" height="36" fill="#e2b13c"/><circle cx="168" cy="26" r="9" fill="none" stroke="#e2b13c" stroke-width="6.5"/><circle cx="185" cy="26" r="9" fill="none" stroke="#e2b13c" stroke-width="6.5"/></g><g><rect x="204" y="36" width="80" height="38" rx="5" fill="#4f7fd6"/><rect x="237" y="36" width="14" height="38" fill="#e2b13c"/><circle cx="235" cy="24" r="10" fill="none" stroke="#e2b13c" stroke-width="7"/><circle cx="253" cy="24" r="10" fill="none" stroke="#e2b13c" stroke-width="7"/></g><g><rect x="276" y="42" width="78" height="32" rx="5" fill="#cf4a3f"/><rect x="308" y="42" width="13" height="32" fill="#e2b13c"/><circle cx="306" cy="30" r="9" fill="none" stroke="#e2b13c" stroke-width="6.5"/><circle cx="323" cy="30" r="9" fill="none" stroke="#e2b13c" stroke-width="6.5"/></g></svg>';
+async function loadHome(){
+  if(S.homeBusy||!S.st)return;S.homeBusy=true;
+  var ids=S.st.groups.map(function(g){return g.id;});
+  await Promise.all(ids.map(async function(id){
+    try{var gs=await S.db.doc("apps/santa/groups/"+id).get();var cs=null;try{cs=await S.db.doc("apps/santa/groups/"+id+"/cover/img").get();}catch(e){}
+      S.home[id]={g:gs.exists?gs.data():null,img:cs&&cs.exists?cs.data().img:null};}catch(e){}
+  }));
+  S.homeBusy=false;if(!S.gid)render();
+}
+function homeLine(id,g){
+  var mg=myGroup(id),st=g.status||"open",t=[];
+  var d=parseDay(g.date);if(d){var n=Math.round((d-new Date(new Date().toDateString()))/864e5);t.push(d.toLocaleDateString(undefined,{month:"short",day:"numeric"})+(n>1?" · "+n+" days to go":n===1?" · tomorrow":n===0?" · today":""));}
+  var s=st==="open"?"Names not drawn yet":st==="revealed"?"The reveal is on":mg&&mg.seen===g.drawId?"You've drawn your name":"Draw your name!";
+  return {when:t.join(""),status:s,hot:st==="drawn"&&!(mg&&mg.seen===g.drawId),past:!!d&&d<new Date(new Date().toDateString())||st==="revealed"};
+}
 function vHome(){
-  var gs=S.st.groups;
-  return '<div class="card"><h2>Your exchanges</h2>'+(gs.length?gs.map(function(g){return '<button class="grp" data-open="'+esc(g.id)+'"><span>'+esc(g.title||"Secret Santa")+'</span><span aria-hidden="true">›</span></button>';}).join(""):'<p class="mut">None yet. Start one, or open the invite link a friend sent you.</p>')+"</div>"+
-  '<div class="card"><h2>Start a new Secret Santa</h2><p class="mut">You add everyone\'s names, set the budget and date, then send one link.</p>'+
-  '<label for="nt">Name of the exchange</label><input id="nt" maxlength="60" placeholder="Friendsmas 2026">'+
-  '<label for="nn">Your name</label><input id="nn" maxlength="40" autocomplete="nickname" placeholder="Sachin">'+
-  '<button class="btn" data-a="create">Create</button><div class="note" id="hnote"></div></div>'+
-  '<div class="card"><h2>Got an invite?</h2><label for="il">Paste the invite link</label><input id="il" autocapitalize="off" placeholder="https://spoolsync.github.io/pixora/santa/#j=…"><button class="btn ghost" data-a="paste">Open invite</button><div class="note" id="inote"></div></div>'+foot();
+  var gs=S.st.groups,have=gs.length>0;
+  if(have&&!S.homeBusy&&gs.some(function(g){return !S.home[g.id];}))setTimeout(loadHome,0);
+  var cards=gs.map(function(gr){var h=S.home[gr.id]||{},g=h.g||{title:gr.title},L=homeLine(gr.id,g);return {gr:gr,g:g,img:h.img,L:L};});
+  cards.sort(function(a,b){return (a.L.past?1:0)-(b.L.past?1:0);});
+  var list=cards.map(function(c){var big=!c.L.past;
+    return '<button class="banner'+(big?" big":"")+'" data-open="'+esc(c.gr.id)+'">'+
+      (okImg(c.img)?'<img src="'+c.img+'" alt="">':GIFTS_SVG)+
+      '<span class="shade"></span><span class="bt"><b>'+esc(c.g.title||c.gr.title||"Secret Santa")+"</b>"+(c.L.when?"<span>"+esc(c.L.when)+"</span>":"")+
+      '<span class="bs'+(c.L.hot?" hot":"")+'">'+esc(c.L.status)+" ›</span></span></button>";}).join("");
+  var start='<label for="nt">Name of the exchange</label><input id="nt" maxlength="60" placeholder="Friendsmas 2026">'+
+    '<label for="nn">Your name</label><input id="nn" maxlength="40" autocomplete="nickname" placeholder="Sachin">'+
+    '<button class="btn" data-a="create">Create</button><div class="note" id="hnote"></div>';
+  var inv='<label for="il">Paste the invite link</label><input id="il" autocapitalize="off" placeholder="https://spoolsync.github.io/pixora/santa/#j=…"><button class="btn ghost" data-a="paste">Open invite</button><div class="note" id="inote"></div>';
+  if(!have)return '<div class="card"><h2>Start a new Secret Santa</h2><p class="mut">You add everyone\'s names, set the budget and date, then send one link.</p>'+start+"</div>"+
+    '<div class="card"><h2>Got an invite?</h2>'+inv+"</div>"+foot();
+  return '<h2 class="hh">Your exchanges</h2>'+list+
+    '<details class="card mini"><summary>Start a new Secret Santa</summary>'+start+"</details>"+
+    '<details class="card mini"><summary>Got an invite?</summary>'+inv+"</details>"+foot();
 }
 function vPick(){
   var ids=slotIds();
@@ -129,7 +165,35 @@ function vGiftee(){
     (cfg().theme?'<div class="card"><b>Theme:</b> '+esc(cfg().theme)+"</div>":"")+
     '<div class="card"><h2>'+esc(nameOf(to))+"'s wishlist</h2>"+wl+
     '<label class="chk"><input type="checkbox" id="ready"'+(ready?" checked":"")+"> I've got the gift</label><p class=\"small mut\">The group only sees that you're ready, never what you bought or for whom.</p></div>"+
+    vAsk(to)+vThanks(to)+
     '<p class="small mut">Keep this screen to yourself. Nobody else can see who you drew.</p>';
+}
+function thread(list,meBy,otherName){
+  var l=myQa(list).slice().sort(function(a,b){return a.at-b.at;});
+  if(!l.length)return "";
+  return '<ul class="chat">'+l.map(function(m){var mine=m.by===meBy;return '<li class="'+(mine?"me":"them")+'"><span>'+(mine?"You":esc(otherName))+" · "+esc(fmtWhen(m.at))+"</span><p>"+esc(m.text)+"</p></li>";}).join("")+"</ul>";
+}
+function vAsk(to){
+  markRead("qout",S.qaOut,"giftee");
+  return '<div class="card"><h2>Ask '+esc(nameOf(to))+' a question</h2><p class="small mut">'+esc(nameOf(to))+" won't know it's you. They'll see it as \"Your Santa asks\".</p>"+
+    thread(S.qaOut,"santa",nameOf(to))+
+    '<label for="qa" class="sr">Your question</label><textarea id="qa" maxlength="300" placeholder="What\'s your ring size? Do you already have this book?"></textarea>'+
+    '<button class="btn" data-a="ask">Send anonymously</button><div class="note" id="qnote"></div></div>';
+}
+function vThanks(to){
+  if(status()!=="revealed")return "";
+  var santa=mySanta(),inn=S.thanksIn,mine=S.thanksMine;
+  return (inn&&inn.text?'<div class="card thanks"><h2>A note from '+esc(nameOf(to))+'</h2><p>'+esc(inn.text)+"</p></div>":"")+
+    (santa?'<div class="card"><h2>Say thanks to '+esc(nameOf(santa))+'</h2><p class="small mut">'+esc(nameOf(santa))+" was your Secret Santa. Only they see this note.</p>"+
+      '<label for="ty" class="sr">Your note</label><textarea id="ty" maxlength="500" placeholder="Thank you, I love it!">'+esc(mine&&mine.text||"")+"</textarea>"+
+      '<button class="btn" data-a="thanks">'+(mine&&mine.text?"Update my note":"Send my thanks")+'</button><div class="note" id="tnote"></div></div>':"");
+}
+function vQs(){
+  if(status()==="open")return "";
+  markRead("qin",S.qaIn,"santa");
+  var l=myQa(S.qaIn);
+  return '<div class="card"><h2>Questions from your Santa</h2><p class="small mut">Your Santa asks without saying who they are. Your reply goes only to them.</p>'+
+    (l.length?thread(S.qaIn,"giftee","Your Santa")+'<label for="qr" class="sr">Your reply</label><textarea id="qr" maxlength="300" placeholder="Type your reply"></textarea><button class="btn" data-a="reply">Send reply</button><div class="note" id="rnote"></div>':'<p class="mut">No questions yet.</p>')+"</div>";
 }
 function vWish(){
   var w=S.wishDraft||blankWish(),n=nIdeas();
@@ -142,7 +206,7 @@ function vWish(){
   '<label>My sizes</label><div class="row3">'+SIZES.map(function(a){return '<div><label for="wz_'+a[0]+'" class="sub">'+a[1]+'</label><input id="wz_'+a[0]+'" data-w="sizes.'+a[0]+'" value="'+esc(w.sizes[a[0]])+'" maxlength="30" placeholder="'+a[2]+'"></div>';}).join("")+"</div>"+
   inp("wav","avoid","Allergies or things to avoid","Nuts (allergy), candles, mugs",w.avoid,300)+
   (ships()?'<label for="wad">Shipping address</label><textarea id="wad" data-w="address" maxlength="300">'+esc(w.address)+"</textarea>":"")+
-  '<button class="btn" data-a="saveWish">Save wishlist</button><div class="note" id="wnote"></div></div>';
+  '<button class="btn" data-a="saveWish">Save wishlist</button><div class="note" id="wnote"></div></div>'+vQs();
 }
 function inviteCard(){var link=inviteLink();if(!link)return "";
   return '<div class="card"><h2>Invite your friends</h2><p class="mut small">Send this link to the group. Each person taps their name, signs in, and draws.</p><div class="link">'+esc(link)+'</div><button class="btn" data-a="share">Share invite</button><button class="btn ghost" data-a="copy">Copy link</button><div class="note" id="gnote"></div></div>';}
@@ -171,6 +235,8 @@ function vSetup(){
     (ids.length>1?'<div class="row"><div><label for="ea">Person</label><select id="ea">'+opt(ids[0])+'</select></div><div><label for="eb">Can\'t draw</label><select id="eb">'+opt(ids[1])+'</select></div></div><button class="btn ghost" data-a="addEx">Add exclusion</button><div class="note" id="enote"></div>':"")+
     '<label class="chk"><input type="checkbox" id="noswap"'+(c.noSwap?" checked":"")+"> Avoid two people drawing each other</label></div>";
   var details='<div class="card"><h2>3. Event details</h2>'+
+    '<label for="coverIn">Banner image (optional)</label>'+(okImg(S.cover)?'<img class="cprev" src="'+S.cover+'" alt="Current banner">':'<p class="small mut">Shows on everyone\'s home screen and at the top of the exchange.</p>')+
+    '<input id="coverIn" type="file" accept="image/*">'+(okImg(S.cover)?'<button class="btn ghost" data-a="rmCover">Remove banner</button>':"")+'<div class="note" id="cvnote"></div>'+
     f("ct","title","Event name",'maxlength="60"')+
     '<label for="ci">Gift ideas each person can add</label><select id="ci" data-c="ideas">'+[1,2,3,4,5].map(function(x){return '<option value="'+x+'"'+(+c.ideas===x?" selected":"")+">"+x+(x===3?" (default)":"")+"</option>";}).join("")+"</select>"+
     '<div class="row"><div>'+f("cb","budget","Budget per gift",'inputmode="decimal" maxlength="8" placeholder="40"')+'</div><div><label for="cc">Currency</label><select id="cc" data-c="currency">'+["CAD","USD","INR","GBP","EUR"].map(function(x){return "<option"+(c.currency===x?" selected":"")+">"+x+"</option>";}).join("")+"</select></div></div>"+
@@ -209,7 +275,7 @@ function render(force){
 
 /* ---------- live data for one exchange ---------- */
 function unsubAll(){S.subs.forEach(function(u){try{u();}catch(e){}});S.subs=[];Object.keys(S.sub2).forEach(function(k){try{S.sub2[k]();}catch(e){}});S.sub2={};}
-function closeGroup(){unsubAll();S.pickMsg="";retries={};S.gid=null;S.k=null;S.g=null;S.slots={};S.me=null;S.match=null;S.matchLoaded=false;S.giftWish=null;S.myWish=null;S.wishDraft=null;S.allMatches={};
+function closeGroup(){unsubAll();S.qaIn=[];S.qaOut=[];S.thanksMine=null;S.thanksIn=null;S.cover=null;S.home={};S.pickMsg="";retries={};S.gid=null;S.k=null;S.g=null;S.slots={};S.me=null;S.match=null;S.matchLoaded=false;S.giftWish=null;S.myWish=null;S.wishDraft=null;S.allMatches={};
   S.loaded=false;S.err="";S.cfgDraft=null;S.cfgDirty=false;S.rolling=false;}
 function draftCfg(){var g=S.g||{};return {ideas:String(g.ideas||3),title:g.title||"",budget:g.budget||"",currency:g.currency||"CAD",date:g.date||"",time:g.time||"",mode:g.mode||"person",shipBy:g.shipBy||"",place:g.place||"",theme:g.theme||"",notes:g.notes||"",exclusions:(g.exclusions||[]).slice(),noSwap:g.noSwap!==false};}
 function sub(key,make){if(S.sub2[key])return;S.sub2[key]=make();}
@@ -227,9 +293,10 @@ function openGroup(gid,k){
     var prevDraw=S.g&&S.g.drawId,prevStatus=S.g&&S.g.status;S.g=s.data();gotG=true;
     if(!S.cfgDraft||!S.cfgDirty)S.cfgDraft=draftCfg();
     var mg=myGroup(gid);if(mg&&mg.title!==S.g.title){mg.title=S.g.title;save();}
-    if(prevDraw!==S.g.drawId||prevStatus!==S.g.status){drop("match");drop("gift");S.match=null;S.matchLoaded=false;drop("all");S.allMatches={};}
+    if(prevDraw!==S.g.drawId||prevStatus!==S.g.status){drop("match");drop("gift");drop("qin");drop("qout");drop("thx");drop("mythx");S.qaFor=null;S.match=null;S.matchLoaded=false;drop("all");S.allMatches={};}
     ready();if(S.loaded)afterSlots();render();
   },function(){clearTimeout(t);S.err="Couldn't open this exchange. Ask for a fresh invite link.";S.loaded=true;render(true);}));
+  S.subs.push(gRef("cover/img").onSnapshot(function(s){if(S.gid!==gid)return;S.cover=s.exists?s.data().img:null;render();},function(){}));
   S.subs.push(gCol("slots").onSnapshot(function(q){
     if(S.gid!==gid)return;var o={};q.docs.forEach(function(d){o[d.id]=d.data();});S.slots=o;gotS=true;
     ready();if(S.loaded)afterSlots();render();
@@ -246,8 +313,16 @@ function afterSlots(){
   sub("mywish",function(){return gRef("wishlists/"+me2).onSnapshot(function(s){if(S.gid!==gid)return;S.myWish=s.exists?wishFrom(s.data()):null;if(!S.wishDraft)S.wishDraft=S.myWish||blankWish();render();},function(){if(retry("mywish",gid))return;if(!S.wishDraft){S.wishDraft=blankWish();render();}});});
   if(status()!=="open"&&cfg().drawId)sub("match",function(){return gRef("matches/"+me2).onSnapshot(function(s){
     if(S.gid!==gid)return;var d=s.exists?s.data():null;S.match=d&&d.drawId===cfg().drawId?d:null;S.matchLoaded=true;
+    if(S.match&&S.qaFor!==S.match.to)setTimeout(afterSlots,0);
     if(S.match){var to=S.match.to;if(S.giftFor!==to){drop("gift");S.giftFor=to;S.giftWish=null;}sub("gift",function(){return gRef("wishlists/"+to).onSnapshot(function(w){if(S.gid!==gid)return;S.giftWish=w.exists?wishFrom(w.data()):null;render();},function(){if(retry("gift",gid))return;S.giftWish=null;render();});});}
     retries.match=0;render();},function(){if(retry("match",gid))return;S.match=null;S.matchLoaded=true;render();});});
+  if(status()!=="open"&&cfg().drawId){
+    sub("qin",function(){return gCol("qa/"+me2+"/m").onSnapshot(function(q){if(S.gid!==gid)return;S.qaIn=q.docs.map(function(d){return d.data();});render();},function(){retry("qin",gid);});});
+    if(S.match){var to2=S.match.to;if(S.qaFor!==to2){drop("qout");drop("thx");S.qaFor=to2;S.qaOut=[];S.thanksIn=null;}
+      sub("qout",function(){return gCol("qa/"+to2+"/m").onSnapshot(function(q){if(S.gid!==gid)return;S.qaOut=q.docs.map(function(d){return d.data();});render();},function(){retry("qout",gid);});});
+      if(status()==="revealed")sub("thx",function(){return gRef("thanks/"+to2).onSnapshot(function(t){if(S.gid!==gid)return;S.thanksIn=t.exists?t.data():null;render();},function(){retry("thx",gid);});});}
+    if(status()==="revealed")sub("mythx",function(){return gRef("thanks/"+me2).onSnapshot(function(t){if(S.gid!==gid)return;S.thanksMine=t.exists?t.data():null;render();},function(){retry("mythx",gid);});});
+  }
   if(status()==="revealed")sub("all",function(){return gCol("matches").onSnapshot(function(q){if(S.gid!==gid)return;var o={};q.docs.forEach(function(d){o[d.id]=d.data();});S.allMatches=o;render();},function(){retry("all",gid);});});
 }
 
@@ -359,12 +434,38 @@ async function delGroup(){
   }catch(e){return flash("dnote","Couldn't delete. Check your connection.",1);}
   closeGroup();S.st.groups=S.st.groups.filter(function(x){return x.id!==gid;});save();T("delete_group");render(true);
 }
+async function sendMsg(sid,by,id,note){
+  var el=$("#"+id),text=(el&&el.value||"").trim();if(!text)return flash(note,"Type something first.",1);
+  try{await gCol("qa/"+sid+"/m").add({by:by,text:text.slice(0,300),at:Date.now(),d:cfg().drawId});if($("#"+id))$("#"+id).value="";T(by==="santa"?"ask":"reply");flash(note,"Sent.");}
+  catch(e){flash(note,"Couldn't send. Check your connection.",1);}
+}
+async function sendThanks(){
+  var el=$("#ty"),text=(el&&el.value||"").trim();if(!text)return flash("tnote","Write a short note first.",1);
+  try{await gRef("thanks/"+S.me).set({text:text.slice(0,500),at:Date.now()});T("thanks");flash("tnote","Sent. Only your Santa sees it.");}
+  catch(e){flash("tnote","Couldn't send. Check your connection.",1);}
+}
+async function shrink(file){
+  var url=URL.createObjectURL(file);
+  try{var img=await new Promise(function(res,rej){var i=new Image();i.onload=function(){res(i);};i.onerror=rej;i.src=url;});
+    var tries=[[1200,0.8],[1000,0.7],[800,0.6],[640,0.55]];
+    for(var t=0;t<tries.length;t++){var mw=tries[t][0],sc=Math.min(1,mw/img.naturalWidth,(mw*0.75)/img.naturalHeight),c=document.createElement("canvas");
+      c.width=Math.max(1,Math.round(img.naturalWidth*sc));c.height=Math.max(1,Math.round(img.naturalHeight*sc));
+      c.getContext("2d").drawImage(img,0,0,c.width,c.height);var d=c.toDataURL("image/jpeg",tries[t][1]);if(d.length<600000)return d;}
+    return null;}finally{URL.revokeObjectURL(url);}
+}
+async function setCover(file){
+  if(!file)return;if(!/^image\//.test(file.type||"image/"))return flash("cvnote","Pick a photo.",1);
+  flash("cvnote","Uploading…");
+  try{var d=await shrink(file);if(!okImg(d))return flash("cvnote","That photo is too big. Try another one.",1);
+    await gRef("cover/img").set({img:d,at:Date.now()});T("cover");flash("cvnote","Banner saved.");}
+  catch(e){flash("cvnote","Couldn't use that photo. Try a JPG or PNG.",1);}
+}
 function armed(b,text){if(b.dataset.sure)return true;b.dataset.sure="1";b.textContent=text;return false;}
 function parseInvite(s){var m=String(s||"").match(/#j=([A-Za-z0-9]{20})\.([A-Za-z0-9]{24})/);return m?{gid:m[1],k:m[2]}:null;}
 
 /* ---------- events ---------- */
 document.addEventListener("click",async function(e){
-  var b=e.target.closest("button,input[type=checkbox]");if(!b||!$("#app").contains(b))return;
+  var b=e.target.closest("button,input[type=checkbox]");if(!b||$("#gate").contains(b))return;
   if(b.dataset.tab){S.tab=b.dataset.tab;T("tab_"+S.tab);return render(true);}
   if(b.dataset.open)return openGroup(b.dataset.open);
   if(b.dataset.pick)return pick(b.dataset.pick);
@@ -374,7 +475,7 @@ document.addEventListener("click",async function(e){
   if(b.dataset.rm){if(!armed(b,"Tap to remove"))return;return removeSlot(b.dataset.rm);}
   if(b.dataset.reset){if(!armed(b,"Tap to reset"))return;return resetSlot(b.dataset.reset);}
   switch(b.dataset.a){
-    case "home":closeGroup();history.replaceState(null,"",location.pathname);return render(true);
+    case "home":closeGroup();history.replaceState(null,"",location.pathname);render(true);return loadHome();
     case "create":return create();
     case "paste":{var inv=parseInvite($("#il").value);if(!inv)return flash("inote","That doesn't look like a Secret Santa invite link.",1);return openGroup(inv.gid,inv.k);}
     case "addNames":return addNames();
@@ -391,9 +492,15 @@ document.addEventListener("click",async function(e){
     case "copy":try{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied.");}catch(x){flash("gnote","Press and hold the link to copy it.");}return;
     case "share":try{if(navigator.share)await navigator.share({title:cfg().title||"Secret Santa",text:"Join our Secret Santa: tap your name and draw!",url:inviteLink()});else{await navigator.clipboard.writeText(inviteLink());flash("gnote","Copied. Paste it in your group chat.");}}catch(x){}return;
     case "signin":S.pending=null;return gateSignIn("");
+    case "ask":return S.match&&sendMsg(S.match.to,"santa","qa","qnote");
+    case "reply":return sendMsg(S.me,"giftee","qr","rnote");
+    case "thanks":return sendThanks();
+    case "rmCover":if(!armed(b,"Tap again to remove"))return;try{await gRef("cover/img").delete();}catch(x){}return;
     case "signout":var keep=S.gid&&!S.me?{gid:S.gid,k:S.k}:null;closeGroup();await signOut();if(keep){showApp();openGroup(keep.gid,keep.k);}return;
   }
 });
+document.addEventListener("error",function(e){var t=e.target;if(t&&t.tagName==="IMG")t.style.display="none";},true);
+document.addEventListener("change",function(e){if(e.target.id==="coverIn"){var f=e.target.files&&e.target.files[0];setCover(f);}});
 document.addEventListener("input",function(e){
   var t=e.target;
   if(t.dataset.w&&S.wishDraft){var p=t.dataset.w.split(".");if(p[0]==="items")S.wishDraft.items[+p[1]]=t.value;else if(p[1]!=null)S.wishDraft[p[0]][p[1]]=t.value;else S.wishDraft[p[0]]=t.value;}

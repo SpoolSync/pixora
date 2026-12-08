@@ -355,6 +355,10 @@ service cloud.firestore {
     function sClaimer(db, gid, sid) {
       return signedIn() && exists(sSlot(db, gid, sid)) && get(sSlot(db, gid, sid)).data.claimedBy == request.auth.uid;
     }
+    function sSantaOf(db, gid, sid) {
+      return exists(/databases/$(db)/documents/apps/santa/groups/$(gid)/santas/$(sid))
+        && sClaimer(db, gid, get(/databases/$(db)/documents/apps/santa/groups/$(gid)/santas/$(sid)).data.from);
+    }
     match /apps/santa/groups/{gid} {
       allow get: if true;
       allow create: if signedIn() && gid.matches('^[A-Za-z0-9]{20}$')
@@ -408,6 +412,32 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['items', 'loves', 'sizes', 'avoid', 'address', 'at'])
           && request.resource.data.items is list && request.resource.data.items.size() <= 5;
         allow delete: if sClaimer(database, gid, sid) || sOwner(database, gid);
+      }
+      // Anonymous questions about one giftee: only that giftee and the person who drew them can read or post.
+      match /qa/{sid}/m/{mid} {
+        allow read: if sClaimer(database, gid, sid) || sSantaOf(database, gid, sid);
+        allow create: if request.resource.data.keys().hasOnly(['by', 'text', 'at', 'd'])
+          && request.resource.data.text is string && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 300
+          && ((request.resource.data.by == 'santa' && sSantaOf(database, gid, sid))
+              || (request.resource.data.by == 'giftee' && sClaimer(database, gid, sid)));
+        allow delete: if sOwner(database, gid);
+      }
+      // Thank-you note from a giftee to their Santa, after the reveal.
+      match /thanks/{sid} {
+        allow read: if sClaimer(database, gid, sid) || sSantaOf(database, gid, sid);
+        allow create, update: if sClaimer(database, gid, sid)
+          && get(sG(database, gid)).data.status == 'revealed'
+          && request.resource.data.keys().hasOnly(['text', 'at'])
+          && request.resource.data.text is string && request.resource.data.text.size() <= 500;
+        allow delete: if sClaimer(database, gid, sid) || sOwner(database, gid);
+      }
+      // Banner photo chosen by the organizer (a small JPEG kept as text).
+      match /cover/{doc} {
+        allow read: if true;
+        allow create, update: if sOwner(database, gid)
+          && request.resource.data.keys().hasOnly(['img', 'at'])
+          && request.resource.data.img is string && request.resource.data.img.size() <= 700000;
+        allow delete: if sOwner(database, gid);
       }
     }
 

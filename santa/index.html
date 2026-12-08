@@ -76,6 +76,36 @@ ul.about li{display:grid;gap:2px;padding:10px 0;border-bottom:1px solid var(--li
 ul.about li:last-child{border:0}
 ul.about li span{font-size:13px;font-weight:700;color:var(--muted)}
 ul.about li.avoid b{color:var(--red)}
+.cover{display:block;width:100%;height:150px;object-fit:cover}
+.cover[hidden]{display:none}
+.sheet .cover:not([hidden])+.in{padding-top:14px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red);margin-left:6px;vertical-align:middle}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.hh{font-size:22px;margin:4px 4px 10px}
+.banner{all:unset;box-sizing:border-box;cursor:pointer;position:relative;display:block;width:100%;height:120px;border-radius:18px;overflow:hidden;margin-bottom:12px;background:linear-gradient(135deg,#c0242b,#e48173);box-shadow:0 6px 20px rgba(30,40,90,.15)}
+.banner.big{height:190px}
+.banner img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.banner .bgifts{position:absolute;right:-10px;bottom:0;width:70%;max-width:330px;opacity:.95}
+.banner .shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0) 30%,rgba(0,0,0,.55))}
+.banner .bt{position:absolute;left:16px;right:16px;bottom:14px;color:#fff;display:grid;gap:2px}
+.banner .bt b{font-size:22px;font-weight:800;line-height:1.15;overflow-wrap:anywhere}
+.banner.big .bt b{font-size:28px}
+.banner .bt span{font-weight:600;font-size:14px;opacity:.95}
+.banner .bs{justify-self:start;margin-top:6px;background:rgba(255,255,255,.22);border-radius:20px;padding:3px 12px;font-size:13px!important}
+.banner .bs.hot{background:var(--yellow);color:#3a2a00}
+details.mini{padding:4px 20px}
+details.mini summary{cursor:pointer;font-weight:800;font-size:17px;min-height:48px;display:flex;align-items:center;list-style:none}
+details.mini summary::after{content:"+";margin-left:auto;font-size:22px;color:var(--blue)}
+details.mini[open] summary::after{content:"–"}
+details.mini[open]{padding-bottom:20px}
+.cprev{display:block;width:100%;height:120px;object-fit:cover;border-radius:12px;margin:6px 0 10px}
+ul.chat{list-style:none;padding:0;margin:12px 0;display:grid;gap:8px}
+ul.chat li{max-width:85%;padding:10px 12px;border-radius:14px;background:var(--soft)}
+ul.chat li.me{justify-self:end;background:#e3ecff}
+ul.chat li span{display:block;font-size:12px;font-weight:700;color:var(--muted)}
+ul.chat li p{margin:2px 0 0;overflow-wrap:anywhere}
+.thanks{border-top:6px solid var(--yellow)}
+@media (prefers-color-scheme:dark){ul.chat li.me{background:#2d3d6b}}
 ul.wl{padding:0;margin:10px 0;list-style:none}
 ul.wl li{background:var(--soft);border-radius:12px;padding:12px 14px;margin:8px 0;font-weight:600}
 .people{list-style:none;padding:0;margin:0}
@@ -109,7 +139,7 @@ ul.wl li{background:var(--soft);border-radius:12px;padding:12px 14px;margin:8px 
 </svg>
 <main id="gate" hidden></main>
 <div id="app" hidden>
-  <section class="sheet"><div class="in">
+  <section class="sheet"><img id="cover" class="cover" alt="" hidden><div class="in">
     <h1 id="title">Secret Santa</h1>
     <div class="facts" id="facts"></div>
     <nav class="tabs" id="tabs" role="tablist"></nav>
